@@ -1,0 +1,43 @@
+# ALD Air
+
+A Cantonese auditory lexical decision task for a desktop keyboard and headphones. The application runs in the browser with a local copy of jsPsych 7.3.4. Instructions are in Traditional Chinese.
+
+## Run a session
+
+1. Open [the study page](https://wilsomachine.github.io/ALD_Air/) or use the local launcher. On macOS, double-click **Start ALD.command**. On other systems with Python 3, run `python3 server.py` and open the printed loopback address. Keep that terminal open.
+2. Use the assigned link or enter the participant code, list, three-visit order and visit number. L01 on the roster corresponds to E01 in the materials. Keep the list and order fixed for all three visits. For example, `#idnum=DEMO&list=L01&order=312&visit=2` selects E01/S1. The task also accepts query parameters. Use study codes only.
+3. Verify the assignment and consent separately. The operator checkbox records readiness to proceed. The task does not administer the study consent form, background questionnaire or debriefing. Schedule visits no more than seven days apart.
+4. Check the equipment and headphone level in the lab. A browser cannot establish 70 dB SPL. The operator can audition a 250 ms synthetic tone or select the study feedback WAV before loading. A custom clip is played for at most 250 ms. The feedback window remains 250 ms.
+5. For a staff test, choose **研究員試跑**. This runs the six practice items and eight real experimental items with three breaks. Keep prospective participants out of preview. Preview records are labelled separately.
+6. For collection, choose **載入本次材料**. All recordings must load and decode successfully before the participant instructions appear. Confirm the headphone check and start practice. At completion, save the CSV. The final screen also offers another download.
+
+## Design
+
+The frozen 2026-12-16 balanced release contains 12 lists and three sessions per list. A participant responds to 1,363 or 1,364 items of each lexical class. Each session contains 454 or 455 words and the same number of nonwords. The paired sets are fixed by `lists/groups.js`. No item-level pairing is used.
+
+Every participant starts each visit with **three words and three nonwords**. The practice pool is fixed by list and material session. The 18 practice items for a list come from other lists, excluding overlap in written forms, recorded nonword hashes and tone-stripped readings across all three main sessions and practice sets. Logged alternate word readings are included. See `practice.csv`. Practice and main items are independently shuffled for each run. The seed and realized order are recorded.
+
+| Event | Implementation |
+| --- | --- |
+| Central fixation | White `***` on black for 500 ms |
+| Blank | 120 ms before scheduled file onset |
+| Decision | Left index A for nonword, right index L for word |
+| Response | First valid keydown from onset. Playback stops on response. No response deadline |
+| Feedback | 250 ms of silence for correct responses or an auditory cue for errors |
+| Intertrial interval | 1,000 ms of blank screen |
+| Rest | Self-paced after main items 227, 454 and 681 of 908, or 228, 455 and 683 of 910 |
+
+RT in milliseconds refers to the estimated onset of the audio file, including any leading silence, through the keyboard event timestamp. The Web Audio output clock is used when available. A scheduled-clock fallback and timing diagnostics are recorded. Validate audio and keyboard latency on the actual testing computers. Check recording quality and possible voice cues before recruitment. Nonword recordings use Polly. The source release includes review flags.
+
+## Results
+
+The browser writes one record per response to IndexedDB. To recover a complete or interrupted run, use the same device, browser profile and origin, select the participant ID, list and material session, and choose **匯出先前紀錄**. Leave the ID blank for preview recovery. A new run begins from the start. Records remain on the device until site data is cleared. Store exports securely before clearing data. No response data is posted to GitHub. Hosting providers receive normal requests for the page and assets. Keep participant names, rosters and response files out of this repository.
+
+The UTF-8 CSV contains 914 or 916 rows including practice. Import identifiers as text. Use `mode=study` and `trial_types=experiment_trial` for main trials. The output includes visit, session order, material session, list, word/nonword sets, source list, trial position, block, experimental ID, nonword source ID, form, Jyutping, response, expected key, accuracy, raw RT, audio duration, interruptions and timing flags. Responses outside the 200–3,000 ms analysis window are retained and marked. Apply analysis exclusions separately.
+
+## Files and checks
+
+- `index.html`, `style.css`, `ald.js` and `core.js` implement the interface, timeline, audio, randomization and scoring. The jsPsych license is in `vendor/`.
+- The 36 scripts under `lists/` carry session membership. Run `node test_design.cjs` to check all list and visit combinations without playing audio.
+- The GitHub distribution stores unmodified WAV files in indexed ZIP archives under `Audio_file/E##_S#/` on the main branch. Keep the ZIPs intact. A session's `index.json` gives file offsets, sizes and SHA-256 hashes of the archives. The hosted page retrieves only the selected session. For local use, download the repository with the recordings.
+- The source project reads `words_by_set_1216` and the two original synthesis batches. In that workspace only, run `python3 prepare.py --check` to verify the lists against their source tables. Add `--audio` for full file reads. Running without `--check` regenerates the lists.

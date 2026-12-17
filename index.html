@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-HK">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ALD Air · 粵語聽覺詞彙判斷</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+  <script defer src="vendor/jspsych.js"></script>
+  <script defer src="lists/groups.js"></script>
+  <script defer src="core.js"></script>
+  <script defer src="ald.js"></script>
+</head>
+<body>
+  <main id="setup">
+    <header>
+      <strong class="brand"><svg viewBox="0 0 36 28" aria-hidden="true"><path d="M2 12v4m6-10v16m6-20v24m6-18v12m6-15v18m6-12v6"/></svg>ALD Air</strong>
+      <span>研究員設定</span>
+    </header>
+    <h1>粵語聽覺詞彙判斷</h1>
+    <p>請按分組表輸入資料。同一位參加者三次到訪均使用相同的組別及材料順序。</p>
+    <form id="settings" autocomplete="off">
+      <div class="fields">
+        <label>參加者編號<input id="idnum" maxlength="40" placeholder="例如 001" required pattern="[a-zA-Z0-9][a-zA-Z0-9_\-]{0,39}" title="請用英文字母或數字開頭，可包含連字號或底線"></label>
+        <label>實驗組別<select id="list"></select></label>
+        <label>材料順序<select id="order"></select></label>
+        <label>本次到訪<select id="visit"><option value="1">第 1 次</option><option value="2">第 2 次</option><option value="3">第 3 次</option></select></label>
+      </div>
+      <div id="summary" aria-live="polite"></div>
+      <div class="audio">
+        <div><strong>答錯提示音</strong><span id="toneName">250 ms 合成提示音</span></div>
+        <div class="actions"><button type="button" id="hear" class="light">試聽</button>
+          <button type="button" id="choose" class="link">選用 WAV 檔</button>
+          <input id="toneFile" type="file" accept=".wav" hidden></div>
+      </div>
+      <label class="check"><input id="consent" type="checkbox" required>已核對分組，並已按研究程序取得參加者的知情同意。</label>
+      <p id="local" hidden>直接開啟時，請選擇包含 Audio_file 或 words_by_set_1216 的實驗資料夾。如瀏覽器不支援，請使用 Start ALD.command。</p>
+      <div class="bottom">
+        <button class="primary" id="start" type="submit">載入本次材料</button>
+        <button class="light" id="preview" type="button">研究員試跑 · 14 題</button>
+        <button class="link" id="recover" type="button">匯出先前紀錄</button>
+      </div>
+    </form>
+    <div id="loading" hidden><progress value="0" max="1"></progress><p role="status"></p></div>
+    <p id="error" role="alert"></p>
+    <footer>ALD AIR &nbsp; / &nbsp; 2026.12.16 &nbsp; · &nbsp; 資料只儲存在本機</footer>
+  </main>
+  <div id="task" hidden></div>
+  <noscript>請啟用 JavaScript。</noscript>
+</body>
+</html>
