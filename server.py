@@ -8,12 +8,12 @@ from urllib.parse import unquote, urlsplit
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 RUNS = ROOT / "Analysis/polly_audio/runs"
-ASSETS = {HERE / name for name in ("index.html", "style.css", "core.js", "ald.js", "vendor/jspsych.js")}
+ASSETS = {HERE / name for name in ("index.html", "vendor/jspsych.js", "vendor/plugin-html-button-response.js")}
 AUDIO = {RUNS / batch / "wav" for batch in ("2026-11-07_cleaned_XH", "2026-12-16_CLP_balanced_5566")}
 AUDIO.update(ROOT / "words_by_set_1216" / f"W{i:02}" for i in range(1, 13))
 TYPES = {".js": "text/javascript; charset=utf-8", ".html": "text/html; charset=utf-8",
          ".zip": "application/zip", ".json": "application/json",
-         ".css": "text/css; charset=utf-8", ".wav": "audio/wav"}
+         ".wav": "audio/wav"}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -28,7 +28,7 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         path = (ROOT / name.lstrip("/")).resolve()
-        if not (path in ASSETS or (path.parent == HERE / "lists" and path.suffix == ".js")
+        if not (path in ASSETS
                 or (path.parent.parent == HERE / "Audio_file" and path.suffix in (".zip", ".json"))
                 or (path.parent in AUDIO and path.suffix == ".wav")):
             self.send_error(404)

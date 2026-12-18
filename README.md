@@ -9,11 +9,29 @@ A Cantonese auditory lexical decision task for a desktop keyboard and headphones
 3. Verify the assignment and consent separately. The operator checkbox records readiness to proceed. The task does not administer the study consent form, background questionnaire or debriefing. Schedule visits no more than seven days apart.
 4. Check the equipment and headphone level in the lab. A browser cannot establish 70 dB SPL. The operator can audition a 250 ms synthetic tone or select the study feedback WAV before loading. A custom clip is played for at most 250 ms. The feedback window remains 250 ms.
 5. For a staff test, choose **研究員試跑**. This runs the six practice items and eight real experimental items with three breaks. Keep prospective participants out of preview. Preview records are labelled separately.
-6. For collection, choose **載入本次材料**. All recordings must load and decode successfully before the participant instructions appear. Confirm the headphone check and start practice. At completion, save the CSV. The final screen also offers another download.
+6. For collection, choose **載入本次材料**. All recordings must load and decode successfully before the participant instructions appear. Click **試聽提示音** on the third instruction page to enable practice. The thank-you page starts the CSV download automatically. Click **結束** for the operator screen and a second download option.
+
+## Edit the task in index.html
+
+The task code, styling and materials are in `index.html`. Search for `function timelineFor(run)` to edit the participant pages. Each `timeline.push(...)` adds one step in presentation order. Change `stimulus` for the text and `choices` for the button label.
+
+| Page or block | Participant view |
+| --- | --- |
+| `instruction_1` | Welcome, headphones and the lexical decision |
+| `instruction_2` | A/L mapping, speed, accuracy and error cue |
+| `instruction_3` | Headphone check and practice start |
+| `practice_block` | Six decisions |
+| `instruction_4` | Practice complete and actual main trial count |
+| `experiment_block` | Main decisions with three conditional `rest` pages |
+| `thankyou` | End of visit and CSV download |
+
+Each decision runs `fixation`, `blank_page`, `sound_page`, `feedback_interval` and `interval`. The shared Web Audio clock schedules the stimulus in advance and measures RT from estimated onset. `ALD.plan` shuffles each list once with a recorded seed, so both jsPsych blocks leave `randomize_order` off. Only decisions go into the response CSV.
+
+The `materials` JSON block at the end of the file is generated. It holds the group table and 36 session tables. Leave this block intact when editing instructions. Keep the `vendor` directory beside the page for the jsPsych library, HTML button plugin and license.
 
 ## Design
 
-The frozen 2026-12-16 balanced release contains 12 lists and three sessions per list. A participant responds to 1,363 or 1,364 items of each lexical class. Each session contains 454 or 455 words and the same number of nonwords. The paired sets are fixed by `lists/groups.js`. No item-level pairing is used.
+The frozen 2026-12-16 balanced release contains 12 lists and three sessions per list. A participant responds to 1,363 or 1,364 items of each lexical class. Each session contains 454 or 455 words and the same number of nonwords. The `groups` table in `index.html` fixes the paired sets. No item-level pairing is used.
 
 Every participant starts each visit with **three words and three nonwords**. The practice pool is fixed by list and material session. The 18 practice items for a list come from other lists, excluding overlap in written forms, recorded nonword hashes and tone-stripped readings across all three main sessions and practice sets. Logged alternate word readings are included. See `practice.csv`. Practice and main items are independently shuffled for each run. The seed and realized order are recorded.
 
@@ -37,7 +55,6 @@ The UTF-8 CSV contains 914 or 916 rows including practice. Import identifiers as
 
 ## Files and checks
 
-- `index.html`, `style.css`, `ald.js` and `core.js` implement the interface, timeline, audio, randomization and scoring. The jsPsych license is in `vendor/`.
-- The 36 scripts under `lists/` carry session membership. Run `node test_design.cjs` to check all list and visit combinations without playing audio.
+- Run `node test_design.cjs` to check the inline program, group and visit combinations, practice exclusions, shuffles, scoring and CSV format without playing audio.
 - The GitHub distribution stores unmodified WAV files in indexed ZIP archives under `Audio_file/E##_S#/` on the main branch. Keep the ZIPs intact. A session's `index.json` gives file offsets, sizes and SHA-256 hashes of the archives. The hosted page retrieves only the selected session. For local use, download the repository with the recordings.
-- The source project reads `words_by_set_1216` and the two original synthesis batches. In that workspace only, run `python3 prepare.py --check` to verify the lists against their source tables. Add `--audio` for full file reads. Running without `--check` regenerates the lists.
+- The source project reads `words_by_set_1216` and the two original synthesis batches. In that workspace only, run `python3 prepare.py --check` to verify the lists against their source tables. Add `--audio` for full file reads. Running without `--check` regenerates the embedded materials and `practice.csv` while preserving the rest of the page. Use `python3 package_task.py OUTPUT --scripts-only` to build the distribution with portable recording paths in a separate folder. Keep the existing session archives for this release.

@@ -3,13 +3,47 @@
 // Run with node test_design.cjs. No web server, audio downloads or npm packages needed.
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const ALD = require("./core.js");
-global.window = {};
-require("./lists/groups.js");
-const groups = window.ALD_GROUPS;
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const html = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
+const inline = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)]
+  .filter(([, attrs]) => !/\bsrc\s*=/i.test(attrs));
+const design = inline.filter(([, attrs]) => /\bid\s*=\s*["']design["']/i.test(attrs));
+assert.equal(design.length, 1, 'Expected one inline <script id="design">');
+// Evaluate only the pure design block. Keep its values in the test realm for strict comparisons.
+const ALD = vm.compileFunction(design[0][2] + "\nreturn ALD;", [], {filename: "index.html#design"})();
+const materials = inline.filter(([, attrs]) => /\bid\s*=\s*["']materials["']/i.test(attrs));
+assert.equal(materials.length, 1, 'Expected one inline <script id="materials">');
+assert.match(materials[0][1], /\btype\s*=\s*["']application\/json["']/i);
+const {groups, sessions: datasets} = JSON.parse(materials[0][2]);
 const orders = ["123", "132", "213", "231", "312", "321"];
 const sessions = ["S1", "S2", "S3"];
 const seed = 20261217;
+
+test("index.html contains the instructions, timeline and styling", () => {
+  assert.doesNotMatch(html, /<(?:script|link)\b[^>]*\b(?:src|href)\s*=\s*["'][^"']*\b(?:core\.js|ald\.js|style\.css)(?:[?#][^"']*)?["']/i);
+  assert.match(html, /<style\b[^>]*>\s*\S/i);
+  const code = inline.filter(match => match !== materials[0]).map(match => match[2]).join("\n");
+  assert.doesNotMatch(html, /<script\b[^>]*\bsrc\s*=\s*["'][^"']*\blists\//i);
+  assert.doesNotMatch(code, /["'`]([^"'`]*\/)?lists\//);
+  new vm.Script(code, {filename: "index.html"}); // Parse the browser code without running it.
+  for (const name of ["instruction_1", "instruction_2", "instruction_3", "instruction_4",
+                      "practice_block", "experiment_block", "rest_if", "thankyou"]) {
+    assert.match(code, new RegExp(`\\b${name}\\b`), `Missing inline component: ${name}`);
+  }
+  assert.match(code, /\bjsPsych\.run\s*\(/);
+});
+
+function checkAudioPath(x) {
+  const group = groups[x.source_list];
+  const word = x.lexicality === "word";
+  const folder = word ? group.word_set : group.nonword_set;
+  const name = word ? `${x.experiment_id}_${x.form}.wav` : `${x.experiment_id.slice(2)}-${x.form}.wav`;
+  const batch = x.status === "retained" ? "2026-11-07_cleaned_XH" : "2026-12-16_CLP_balanced_5566";
+  const local = word ? `words_by_set_1216/${folder}` : `Analysis/polly_audio/runs/${batch}/wav`;
+  assert.ok([`${local}/${name}`, `Audio_file/${folder}/${name}`].includes(x.current_stimuli), x.current_stimuli);
+}
 
 function checkBalance(items, perClass) {
   for (const label of ["word", "nonword"]) {
@@ -34,6 +68,7 @@ test("frozen assignments, all six visit orders, full and preview schedules", () 
   assert.deepEqual(ALD.timing, {fixation: 500, blank: 120, feedback: 250, iti: 1000});
   assert.deepEqual(ALD.orders, orders);
   assert.equal(Object.keys(groups).length, 12);
+  assert.equal(Object.keys(datasets).length, 36);
   const all = [];
   const pairings = ["02", "01", "09", "10", "12", "05", "04", "03", "11", "07", "08", "06"];
   for (const [i, partner] of pairings.entries()) {
@@ -52,18 +87,25 @@ test("frozen assignments, all six visit orders, full and preview schedules", () 
     }
     const main = [], practice = [];
     for (const [index, session] of sessions.entries()) {
-      require(`./lists/${list}_${session}.js`);
-      const raw = window.ALD_SESSION;
+      const raw = datasets[`${list}_${session}`];
+      assert.ok(raw, `Missing material for ${list} ${session}`);
       const config = ALD.assignment(groups, list, "123", index + 1);
       const run = ALD.plan(raw, config, seed, false);
       checkBalance(run.practice, 3);
       checkBalance(run.main, sizes[index] / 2);
       assert.deepEqual(run.breaks, sizes[index] === 910 ? [228, 455, 683] : [227, 454, 681]);
       assert.deepEqual(run, ALD.plan(raw, config, seed, false));
-      assert.notDeepEqual(run.main, ALD.plan(raw, config, seed + 1, false).main);
-      assert.ok(run.main.every(x => x.lexicality === "word" ?
-        [`words_by_set_1216/W${number}/`, `Audio_file/W${number}/`].some(p => x.current_stimuli.startsWith(p))
-        : x.donor_word_set === "W" + partner));
+      const shuffled = ALD.plan(raw, config, seed + 1, false);
+      for (const phase of ["practice", "main"]) {
+        const ids = run[phase].map(x => x.experiment_id);
+        const other = shuffled[phase].map(x => x.experiment_id);
+        assert.notDeepEqual(ids, other);
+        assert.deepEqual(ids.sort(), other.sort());
+      }
+      assert.ok(run.main.every(x => x.source_list === list && x.source_session === session));
+      assert.ok(run.practice.every(x => x.source_list !== list));
+      for (const item of [...run.practice, ...run.main]) checkAudioPath(item);
+      assert.ok(run.main.every(x => x.lexicality === "word" || x.donor_word_set === "W" + partner));
       const demo = ALD.plan(raw, config, seed, true);
       checkBalance(demo.practice, 3);
       checkBalance(demo.main, 4);
