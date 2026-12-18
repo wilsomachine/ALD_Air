@@ -89,6 +89,14 @@ body.running, #task { background: black; color: white; }
 kbd { display: block; width: 66px; margin: auto auto 8px; font: bold 35px/62px system-ui; border: 2px solid white; border-radius: 10px; }
 #task .fixation { font: 36px/1 Arial, sans-serif; letter-spacing: .05em; transform: translateY(.16em); }
 #task.playing { cursor: none; }
+#resumeDialog {
+  width: min(92vw, 510px); padding: 28px; border: 1px solid var(--edge);
+  border-radius: 14px; color: var(--ink); box-shadow: 0 12px 48px #102e3230;
+}
+#resumeDialog::backdrop { background: #14292966; }
+#resumeDialog h2 { margin: 0 0 16px; font-size: 22px; }
+#resumeDialog p { line-height: 1.6; overflow-wrap: anywhere; }
+#resumeDialog .actions { margin-top: 22px; }
   </style>
 </head>
 <body>
@@ -125,6 +133,19 @@ kbd { display: block; width: 66px; margin: auto auto 8px; font: bold 35px/62px s
     <p id="error" role="alert"></p>
     <footer>ALD AIR &nbsp; / &nbsp; 2026.12.16 &nbsp; · &nbsp; 資料只儲存在本機</footer>
   </main>
+  <dialog id="resumeDialog" aria-labelledby="resumeTitle" aria-describedby="resumeProgress">
+    <form method="dialog">
+      <h2 id="resumeTitle">偵測到尚未完成的實驗</h2>
+      <p id="resumeParticipant"></p>
+      <p id="resumeProgress"></p>
+      <p>繼續時會先試聽提示音。重新開始會另存一份紀錄，原有紀錄仍可匯出。</p>
+      <div class="actions">
+        <button class="primary" id="resume" value="resume" autofocus>繼續實驗</button>
+        <button class="light" id="restart" value="restart">重新開始</button>
+        <button class="link" value="cancel">取消</button>
+      </div>
+    </form>
+  </dialog>
   <div id="task" hidden></div>
   <noscript>請啟用 JavaScript。</noscript>
 
@@ -185,6 +206,48 @@ const ALD = (() => {
     return {practice, main, breaks};
   }
 
+  // Run IDs start with UTC time. An older abandoned attempt must never displace a newer run.
+  function checkpoint(raw, c, idnum, history) {
+    const matches = history.filter(r => r.mode === "study" && r.idnum === idnum &&
+      r.experimental_set === c.experimental_set && r.session === c.session);
+    if (!matches.length) return null;
+    const latest = matches.reduce((a, b) => a.run_id > b.run_id ? a : b);
+    const rows = matches.filter(r => r.run_id === latest.run_id).sort((a, b) => a.seq - b.seq);
+    const first = rows[0];
+    const incompatible = {status: "incompatible"};
+    if (!first.run_id || !Number.isInteger(first.seed) || first.seed < 0 || first.seed > 0xffffffff ||
+        first.release !== release || first.session_order !== c.session_order || first.visit !== c.visit) {
+      return incompatible;
+    }
+    const original = plan(raw, c, first.seed, false);
+    const all = original.practice.concat(original.main);
+    const n = original.practice.length;
+    // Verify the entire saved prefix, including records written before resume support.
+    for (const [i, row] of rows.entries()) {
+      const item = all[i];
+      const practice = i < n;
+      if (!item || row.seq !== i + 1 || row.seed !== first.seed || row.release !== release ||
+          row.visit !== c.visit || row.session_order !== c.session_order ||
+          row.set1 !== c.set1 || row.set2 !== c.set2 || row.n_trials !== c.n_trials ||
+          row.practice_trials !== n || row.experiment_id !== item.experiment_id ||
+          row.lexicality !== item.lexicality || row.current_stimuli !== item.current_stimuli ||
+          row.trial_types !== (practice ? "practice_trial" : "experiment_trial") ||
+          row.trialnum !== (practice ? i + 1 : i + 1 - n) ||
+          row.blocknum !== (practice ? 0 : 1 + original.breaks.filter(k => k <= i - n).length) ||
+          !["a", "l"].includes(row.response) || !Number.isFinite(row.rt) || row.rt < 0) {
+        return incompatible;
+      }
+    }
+    if (rows.length === all.length) return {status: "complete"};
+    return {status: "partial", rows, plan: original};
+  }
+
+  function progress(plan, count) {
+    const practice = Math.min(count, plan.practice.length);
+    const main = count - practice;
+    return {practice, main, block: 1 + plan.breaks.filter(n => n <= main).length};
+  }
+
   function score(item, response, rt) {
     const expected = keyFor[item.lexicality];
     if (!["l", "a"].includes(response) || !Number.isFinite(rt) || rt < 0) throw Error("無效反應。");
@@ -198,7 +261,7 @@ const ALD = (() => {
     return "\uFEFF" + [fields, ...rows.map(r => fields.map(k => r[k]))]
       .map(row => row.map(quote).join(",")).join("\r\n") + "\r\n";
   }
-  return {release, timing, orders, assignment, plan, score, csv};
+  return {release, timing, orders, assignment, plan, checkpoint, progress, score, csv};
 })();
 </script>
 
@@ -224,7 +287,10 @@ function timelineFor(run) {
   var practice_list = run.plan.practice;
   var experiment_list = run.plan.main;
   var trial = null;
-  var blocknum = 0;
+  const done = ALD.progress(run.plan, run.saved.length);
+  const resuming = run.saved.length > 0;
+  const inPractice = done.practice < practice_list.length;
+  var blocknum = done.main ? done.block : 0;
   const title = run.demo ? "研究員試跑 · " : "";
   const next = '<button id="next">%choice%</button>';
 
@@ -242,7 +308,7 @@ function timelineFor(run) {
     choices: ["繼續"],
     button_html: next
   };
-  timeline.push(instruction_1);
+  if (!resuming) timeline.push(instruction_1);
 
   var instruction_2 = {
     type: jsPsychHtmlButtonResponse,
@@ -262,23 +328,31 @@ function timelineFor(run) {
     choices: ["繼續"],
     button_html: next
   };
-  timeline.push(instruction_2);
+  if (!resuming) timeline.push(instruction_2);
+
+  // At a break boundary the headphone page also serves as the self-paced rest.
+  const resumePrompt = inPractice ? `接下來是第 ${done.practice + 1} 題練習。` :
+    `接下來是正式部分第 ${done.main + 1} 題。`;
+  const breakPrompt = run.plan.breaks.includes(done.main)
+    ? `現在是第 ${done.block - 1} 次休息，請休息片刻，準備好後再繼續。` : "";
 
   var instruction_3 = {
     type: jsPsychHtmlButtonResponse,
     data: {screen: "instruction_3"},
     stimulus: `
       <section class="panel">
-        <h2>準備練習</h2>
-        <p>先做 ${practice_list.length} 題練習。聽到非詞請按 A，聽到真詞請按 L。</p>
+        <h2>${resuming ? "繼續實驗" : "準備練習"}</h2>
+        <p>${resuming ? breakPrompt + resumePrompt : `先做 ${practice_list.length} 題練習。`}</p>
+        <p>聽到非詞請按 A，聽到真詞請按 L。</p>
         <p>請先試聽答錯時的提示音。若聽不到或音量不適，請通知研究員。</p>
         <button type="button" class="secondary" id="testTone">試聽提示音</button>
         <p id="toneError" role="alert"></p>
       </section>`,
-    choices: ["開始練習"],
+    choices: [resuming ? "繼續" : "開始練習"],
     button_html: '<button id="next" disabled>%choice%</button>',
     on_load: () => setupHeadphoneCheck(run.feedback),
     on_finish: () => {
+      if (resuming) run.info.resume_timestamp = new Date().toISOString();
       if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
         document.documentElement.requestFullscreen().catch(() => {});
       }
@@ -390,11 +464,11 @@ function timelineFor(run) {
   // ALD.plan already shuffled both lists with the seed recorded in the CSV.
   var practice_block = {
     timeline: [fixation, blank_page, sound_page, feedback_interval, interval],
-    timeline_variables: practice_list.map((item, i) =>
-      ({step: {kind: "practice_trial", number: i + 1, item}})),
+    timeline_variables: practice_list.slice(done.practice).map((item, i) =>
+      ({step: {kind: "practice_trial", number: done.practice + i + 1, item}})),
     randomize_order: false
   };
-  timeline.push(practice_block);
+  if (inPractice) timeline.push(practice_block);
 
   var instruction_4 = {
     type: jsPsychHtmlButtonResponse,
@@ -411,12 +485,12 @@ function timelineFor(run) {
     on_start: () => $("task").classList.remove("playing"),
     on_finish: () => { blocknum = 1; }
   };
-  timeline.push(instruction_4);
+  if (!done.main) timeline.push(instruction_4);
 
   var experiment_block = {
     timeline: [fixation, blank_page, sound_page, feedback_interval, interval, rest_if],
-    timeline_variables: experiment_list.map((item, i) =>
-      ({step: {kind: "experiment_trial", number: i + 1, item}})),
+    timeline_variables: experiment_list.slice(done.main).map((item, i) =>
+      ({step: {kind: "experiment_trial", number: done.main + i + 1, item}})),
     randomize_order: false
   };
   timeline.push(experiment_block);
@@ -521,6 +595,9 @@ async function previous(c, idnum, mode, allVisits = false) {
   });
 }
 function download(rows, partial = false) {
+  // Legacy rows lack resume columns. Normalize copies so the first row defines the full CSV header.
+  rows = rows.map(row => ({...row, resume_count: row.resume_count ?? 0,
+    resume_timestamp: row.resume_timestamp ?? ""}));
   const first = rows[0];
   const file = ["ALD", first.mode, first.idnum, first.experimental_set, first.session, first.run_id];
   if (partial) file.push("partial");
@@ -791,7 +868,42 @@ function responseRow(run, trial) {
   };
 }
 
+async function chooseAttempt(checkpoint, idnum, c) {
+  if (!checkpoint) return "new";
+  if (checkpoint.status !== "partial") {
+    const message = checkpoint.status === "complete"
+      ? "這個編號已完成本次材料。可返回設定匯出先前紀錄。"
+      : "先前紀錄的分組、順序或題目與目前設定不符，無法安全續做。請先核對設定或匯出紀錄。";
+    return confirm(message + " 是否另開一次實驗，從頭開始？") ? "restart" : "cancel";
+  }
+  const dialog = $("resumeDialog");
+  const done = ALD.progress(checkpoint.plan, checkpoint.rows.length);
+  const n = checkpoint.plan.practice.length;
+  $("resumeParticipant").textContent = `編號 ${idnum} · ${c.experimental_set} · ${c.session} · 第 ${c.visit} 次到訪`;
+  $("resumeProgress").textContent = done.practice < n
+    ? `已完成 ${done.practice} / ${n} 題練習，將從第 ${done.practice + 1} 題練習繼續。`
+    : `已完成全部練習及 ${done.main} / ${c.n_trials} 題正式題目，尚餘 ${c.n_trials - done.main} 題。`;
+  dialog.returnValue = "cancel";
+  dialog.showModal();
+  return new Promise(resolve => {
+    dialog.onclose = () => resolve(dialog.returnValue);
+  });
+}
+
+// Hold the same-session lock during preload and testing, including the resume prompt.
 async function begin(demo) {
+  if (demo || !navigator.locks) return startRun(demo);
+  const c = selected();
+  const name = ["ald", $("idnum").value, c.experimental_set, c.session].join(":");
+  try {
+    await navigator.locks.request(name, {ifAvailable: true}, lock => {
+      if (!lock) throw Error("此編號的本次實驗已在另一個分頁開啟。請先關閉該分頁。");
+      return startRun(false);
+    });
+  } catch (e) { showError(e); }
+}
+
+async function startRun(demo) {
   const c = selected();
   const idnum = demo ? "PREVIEW" : $("idnum").value;
   const mode = demo ? "preview" : "study";
@@ -808,28 +920,39 @@ async function begin(demo) {
       settings.hidden = false;
       return;
     }
-    if (!demo && old.some(x => x.session === c.session && x.experimental_set === c.experimental_set)
-        && !confirm("這個編號已有本次材料的紀錄。新增一次實驗會重新呈現全部題目，是否確定繼續？")) {
+    const raw = all_stimuli_lists[c.experimental_set + "_" + c.session];
+    const checkpoint = demo ? null : ALD.checkpoint(raw, c, idnum, old);
+    const choice = await chooseAttempt(checkpoint, idnum, c);
+    // Escape or a platform dismiss can close a native dialog without a return value.
+    if (!["resume", "restart", "new"].includes(choice)) {
       settings.hidden = false;
       return;
     }
-    const seed = crypto.getRandomValues(new Uint32Array(1))[0];
-    const raw = all_stimuli_lists[c.experimental_set + "_" + c.session];
-    const plan = ALD.plan(raw, c, seed, demo);
-    const decoded = await preload(root, [...plan.practice, ...plan.main], c);
-    const run_id = new Date().toISOString().replace(/[-:.]/g, "") + "-" + seed;
+    const saved = choice === "resume" ? checkpoint.rows : [];
+    const last = saved.at(-1);
+    const feedback = customTone ? "WAV " + customTone.name : "sine_440Hz_250ms";
+    if (last && last.feedback_source !== feedback) {
+      throw Error(`請使用與上次相同的提示音（${last.feedback_source}）後再繼續。使用預設提示音請重新載入網頁。`);
+    }
+    const seed = last?.seed ?? crypto.getRandomValues(new Uint32Array(1))[0];
+    const plan = last ? checkpoint.plan : ALD.plan(raw, c, seed, demo);
+    const remaining = plan.practice.concat(plan.main).slice(saved.length);
+    const decoded = await preload(root, remaining, c);
+    const run_id = last?.run_id ?? (new Date().toISOString().replace(/[-:.]/g, "") + "-" + seed);
     const info = {
       idnum, run_id, mode, release: raw.release, list: c.experimental_set.replace(/^E/, "L"), ...c, n_trials: plan.main.length,
-      practice_trials: plan.practice.length, seed, feedback_source: customTone ? "WAV " + customTone.name : "sine_440Hz_250ms",
+      practice_trials: plan.practice.length, seed, feedback_source: feedback,
+      resume_count: last ? (last.resume_count ?? 0) + 1 : 0, resume_timestamp: "",
       sample_rate: ctx.sampleRate, jspsych_version: jsPsych.version()
     };
-    const run = {info, demo, plan, decoded, feedback: tone(), saved: []};
+    const run = {info, demo, plan, decoded, feedback: tone(), saved};
     const timeline = timelineFor(run);
     live = true;
     $("setup").hidden = true;
     $("task").hidden = false;
     document.body.className = "running";
-    jsPsych.run(timeline).then(() => finishScreen(run)).catch(e => finishScreen(run, e));
+    $("loading").hidden = true;
+    await jsPsych.run(timeline).then(() => finishScreen(run)).catch(e => finishScreen(run, e));
   } catch (e) {
     settings.hidden = false;
     if (e.name !== "AbortError") showError(e);

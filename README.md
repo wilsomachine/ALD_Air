@@ -9,7 +9,7 @@ A Cantonese auditory lexical decision task for a desktop keyboard and headphones
 3. Verify the assignment and consent separately. The operator checkbox records readiness to proceed. The task does not administer the study consent form, background questionnaire or debriefing. Schedule visits no more than seven days apart.
 4. Check the equipment and headphone level in the lab. A browser cannot establish 70 dB SPL. The operator can audition a 250 ms synthetic tone or select the study feedback WAV before loading. A custom clip is played for at most 250 ms. The feedback window remains 250 ms.
 5. For a staff test, choose **研究員試跑**. This runs the six practice items and eight real experimental items with three breaks. Keep prospective participants out of preview. Preview records are labelled separately.
-6. For collection, choose **載入本次材料**. All recordings must load and decode successfully before the participant instructions appear. Click **試聽提示音** on the third instruction page to enable practice. The thank-you page starts the CSV download automatically. Click **結束** for the operator screen and a second download option.
+6. For collection, choose **載入本次材料**. All recordings for the remaining items must load and decode successfully before the participant instructions appear. Click **試聽提示音** on the third instruction page to enable practice. The thank-you page starts the CSV download automatically. Click **結束** for the operator screen and a second download option.
 
 ## Edit the task in index.html
 
@@ -47,14 +47,24 @@ Every participant starts each visit with **three words and three nonwords**. The
 
 RT in milliseconds refers to the estimated onset of the audio file, including any leading silence, through the keyboard event timestamp. The Web Audio output clock is used when available. A scheduled-clock fallback and timing diagnostics are recorded. Validate audio and keyboard latency on the actual testing computers. Check recording quality and possible voice cues before recruitment. Nonword recordings use Polly. The source release includes review flags.
 
+## Resume an interrupted study visit
+
+1. Reopen the same link on the same device, browser profile and origin. Confirm the participant code, list, order, visit and consent. If the session used a custom feedback WAV, select the same file again. Choose **載入本次材料**.
+2. For an unfinished visit, check the progress shown and choose **繼續實驗**. Repeat the headphone check. The task continues at the first response missing from local storage. An item heard before its response was saved can play again. Completed practice items stay complete. At a break boundary the headphone page doubles as the self-paced rest.
+3. **取消** returns to setup. **重新開始** creates a separate run with a new seed. The earlier run remains available for export. If the last run is complete, use **匯出先前紀錄** to recover its CSV. A new run counts as the latest attempt once it has a saved response.
+
+For a study visit, the browser reconstructs the latest run from its seed and verifies the saved sequence against the current assignment and materials. If verification fails, check the link and export the old records before considering a restart. Staff preview always starts fresh. Browsers supporting Web Locks prevent two copies of the same study session from running at once in the same profile and origin.
+
 ## Results
 
-The browser writes one record per response to IndexedDB. To recover a complete or interrupted run, use the same device, browser profile and origin, select the participant ID, list and material session, and choose **匯出先前紀錄**. Leave the ID blank for preview recovery. A new run begins from the start. Records remain on the device until site data is cleared. Store exports securely before clearing data. No response data is posted to GitHub. Hosting providers receive normal requests for the page and assets. Keep participant names, rosters and response files out of this repository.
+The browser writes one record per response to IndexedDB. To recover a complete or interrupted run, use the same device, browser profile and origin, select the participant ID, list and material session, and choose **匯出先前紀錄**. Leave the ID blank for preview recovery. Records remain on the device until site data is cleared. Store exports securely before clearing data. No response data is posted to GitHub. Hosting providers receive normal requests for the page and assets. Keep participant names, rosters and response files out of this repository.
 
 The UTF-8 CSV contains 914 or 916 rows including practice. Import identifiers as text. Use `mode=study` and `trial_types=experiment_trial` for main trials. The output includes visit, session order, material session, list, word/nonword sets, source list, trial position, block, experimental ID, nonword source ID, form, Jyutping, response, expected key, accuracy, raw RT, audio duration, interruptions and timing flags. Responses outside the 200–3,000 ms analysis window are retained and marked. Apply analysis exclusions separately.
 
+A resumed session exports one CSV with the original `run_id` and `seed` and continuous `seq`, `trialnum` and `blocknum` within their respective scopes. `resume_count` is 0 for original rows and increases for each resumed segment with at least one saved response. `resume_timestamp` is blank for original rows and records the UTC time the headphone check was accepted for that segment. Earlier records without these fields export with 0 and a blank timestamp. The timestamp applies to the segment, while `response_utc` identifies each response.
+
 ## Files and checks
 
-- Run `node test_design.cjs` to check the inline program, group and visit combinations, practice exclusions, shuffles, scoring and CSV format without playing audio.
+- Run `node test_design.cjs` to check the inline program, group and visit combinations, practice exclusions, shuffles, saved response sequences, break boundaries, scoring and CSV format without playing audio.
 - The GitHub distribution stores unmodified WAV files in indexed ZIP archives under `Audio_file/E##_S#/` on the main branch. Keep the ZIPs intact. A session's `index.json` gives file offsets, sizes and SHA-256 hashes of the archives. The hosted page retrieves only the selected session. For local use, download the repository with the recordings.
 - The source project reads `words_by_set_1216` and the two original synthesis batches. In that workspace only, run `python3 prepare.py --check` to verify the lists against their source tables. Add `--audio` for full file reads. Running without `--check` regenerates the embedded materials and `practice.csv` while preserving the rest of the page. Use `python3 package_task.py OUTPUT --scripts-only` to build the distribution with portable recording paths in a separate folder. Keep the existing session archives for this release.
