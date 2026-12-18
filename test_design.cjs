@@ -146,3 +146,54 @@ test("CSV retains text IDs, Chinese, embedded punctuation, zero and missing valu
   const rows = [{id: "001", form: '詞,"語"', correct: 0}, {id: "002", correct: 1}];
   assert.equal(ALD.csv(rows), '\uFEFF"id","form","correct"\r\n"001","詞,""語""","0"\r\n"002","","1"\r\n');
 });
+
+function savedRun(raw, config, seed) {
+  const plan = ALD.plan(raw, config, seed, false);
+  const rows = plan.practice.concat(plan.main).map((item, i) => ({
+    idnum: "001", run_id: "20261218T050000000Z-1", mode: "study", ...config,
+    release: raw.release, seed, practice_trials: 6, seq: i + 1, ...item,
+    trial_types: i < 6 ? "practice_trial" : "experiment_trial", trialnum: i < 6 ? i + 1 : i - 5,
+    blocknum: i < 6 ? 0 : 1 + plan.breaks.filter(k => k < i - 5).length,
+    response: "l", rt: 420
+  }));
+  return {plan, rows};
+}
+
+test("legacy checkpoints reproduce both shuffles and all break boundaries across 36 sessions", () => {
+  for (const raw of Object.values(datasets)) {
+    const c = ALD.assignment(groups, raw.list, "312", "312".indexOf(raw.session[1]) + 1);
+    const {plan, rows} = savedRun(raw, c, raw.session === "S1" ? 0 : seed);
+    const offsets = [1, 5, 6, 7, 356, rows.length - 1, ...plan.breaks.flatMap(k => [k + 5, k + 6, k + 7])];
+    for (const count of offsets) {
+      const point = ALD.checkpoint(raw, c, "001", rows.slice(0, count).reverse());
+      assert.equal(point.status, "partial");
+      assert.equal(point.rows.at(-1).seq, count);
+      const done = ALD.progress(point.plan, point.rows.length);
+      assert.equal(done.practice, Math.min(count, 6));
+      assert.equal(done.main, Math.max(count - 6, 0));
+      if (count >= 6) assert.equal(done.block, rows[count].blocknum);
+      const pending = point.plan.practice.slice(done.practice).concat(point.plan.main.slice(done.main));
+      assert.deepEqual(pending.map(x => x.experiment_id), rows.slice(count).map(x => x.experiment_id));
+    }
+    assert.equal(ALD.checkpoint(raw, c, "001", rows).status, "complete");
+  }
+});
+
+test("resume isolates attempts, rejects inconsistent prefixes and never reopens a superseded run", () => {
+  const raw = datasets.E01_S1;
+  const c = ALD.assignment(groups, raw.list, "123", 1);
+  const {rows} = savedRun(raw, c, seed);
+  const check = history => ALD.checkpoint(raw, c, "001", history);
+  const first = rows[0], second = rows[1];
+  for (const change of [{idnum: "002"}, {mode: "preview"}, {session: "S2"}, {experimental_set: "E02"}]) {
+    assert.equal(check([{...first, ...change}]), null);
+  }
+  for (const change of [{seq: 4}, {seed: seed + 1}, {visit: 2}, {session_order: "132"},
+                        {release: "older"}, {experiment_id: "wrong"}, {blocknum: 1}, {rt: null}]) {
+    assert.equal(check([first, {...second, ...change}]).status, "incompatible");
+  }
+  const abandoned = {...first, run_id: "20261217T010000000Z-3"};
+  assert.equal(check([abandoned, ...rows]).status, "complete");
+  const restart = {...first, run_id: "20261219T010000000Z-5"};
+  assert.deepEqual(check([restart, ...rows]).rows, [restart]);
+});
