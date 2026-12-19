@@ -1,37 +1,264 @@
 <!doctype html>
-<!-- ALD AIR • EDIT GUIDE
-  Search for the labels in square brackets below. The examples are off by default.
-
-  [SETUP]       Form, list and visit selection, headphone controls and staff preview.
-  [TIMING]      Four durations in milliseconds for practice and main trials.
-  [PREVIEW]     Test a single session or select specific items without deleting any rows.
-  [PAGES]       Instruction text, button labels, optional page timeout and page order.
-  [TRIAL]       Fixation → blank → audio and keypress → feedback → intertrial interval.
-  [BLOCKS]      Practice, main trials, three breaks and the thank-you page.
-  [DATA]        Local response storage, CSV export and recovery.
-  [AUDIO]       Error cue, recordings, preloading and playback timing.
-  [RESPONSE]    A/L key handling, reaction time and the columns saved per response.
-  [START]       New visit, resume or preview, then start the jsPsych timeline.
-  [MATERIALS]   Generated group and session tables at the very end of this file.
-
-  Quick check on a local copy
-    1. Save index.html, run Start ALD.command and reload the page after each edit.
-    2. Choose L01, S1 → S2 → S3 and visit 1. Check that the summary says E01 · S1.
-    3. Click 研究員試跑. The default is 6 practice + 8 main. Use [PREVIEW] for fewer.
-    4. Check the downloaded CSV for mode=preview, trial_types, experiment_id and rt.
-       Use a separate browser profile for testing. Keep the study copy unchanged.
- -->
 <html lang="zh-HK">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+<script id="design">
+"use strict";
+
+// ====================== ALD 自定义设置（只改这里）======================
+// 保存后刷新本地页面，点「研究員試跑」。更改本地文件不会自动更新 GitHub。
+// 快速示例：group 填 "L01"，session 填 "S1"，items 填 ["一則", "人證", "不印", "應教"]。
+// 想按上面的顺序只听这四题，就把 practice 和 shuffle 都设成 false，breaks 设成 0。
+const CONFIG = {
+  // ① 试跑材料。这里的设置不会改变正式链接、正式分组或参与者的续做记录。
+  preview: {
+    group: null,     // null 跟随设置页。也可填 "L01" 至 "L12"，或对应的 "E01" 至 "E12"。
+    session: null,   // null 跟随设置页。也可直接填 "S1"、"S2"、"S3"，指材料场次，不是到访次数。
+    items: [],       // [] 按下方数量取题。指定时可混填词形与 ID，如 ["一則", "00104", "NW00273"]。
+    perClass: 4,     // items 为空时，每类各取前几题。4 表示 4 个真词 + 4 个非词。
+    practice: true,  // true 先做 6 道随机练习，false 跳过练习。正式实验始终有 6 道练习。
+    shuffle: true,   // true 随机排列试跑主任务，false 按 items 的顺序播放。
+    breaks: 3        // 试跑休息次数。0 不休息。题数少时自动减少，最后一题后不休息。
+  },
+
+  // ② 试跑时间。单位为毫秒，1000 = 1 秒。说明页和休息页填 null 表示等待点击，
+  // 填 5000 表示最迟 5 秒后自动翻页，仍可提前点击。试音页必须先完成试听。
+  previewTime: {
+    instruction_1: null,  // 欢迎页
+    instruction_2: null,  // A / L 按键说明
+    instruction_3: null,  // 耳机试音，提示音播放完毕后才开始计时
+    instruction_4: null,  // 主任务开始前的说明
+    fixation: 500,        // 星号 ***，按显示器刷新帧呈现
+    blank: 120,           // 星号消失至录音开始的目标间隔，过短时可能受声卡延迟限制
+    sound_page: null,     // 从录音开始算的答题上限。null 等到按键。超时记 timeout、正确率记 0，RT 留空。
+    feedback: 250,        // 正确时静音，错误或超时时播放提示音。也控制试音时长上限。
+    iti: 1000,            // 反馈结束后到下一题的空屏时间
+    rest: null,           // 每次休息页
+    thankyou: null        // 感谢页。进入时已自动下载 CSV，翻页后仍可再次下载。
+  },
+
+  // ③ 正式实验时间。含义同上。仅试跑时请勿改动这组值。
+  // 正式场次进行中更改时间会阻止跨版本续做。确认设计后再统一修改。
+  studyTime: {
+    instruction_1: null, instruction_2: null, instruction_3: null, instruction_4: null,
+    fixation: 500, blank: 120, sound_page: null, feedback: 250, iti: 1000,
+    rest: null, thankyou: null
+  }
+};
+// ====================== 自定义设置结束 ======================
+
+// 下方为分组、抽题、评分和续做逻辑。修改说明文字可搜索 var instruction_2 等页面名称。
+// 文件末尾是自动生成的词表。指定试跑材料只需改上面的 items，无需删除词表中的行。
+const ALD = (() => {
+  const release = "clp_joint_20261216_balanced";
+  const orders = ["123", "132", "213", "231", "312", "321"];
+  const keyFor = {word: "l", nonword: "a"};
+
+  // 检查所选模式的配置，避免把拼错的页名或字符串当成有效时间。
+  function getTiming(demo) {
+    const t = demo ? CONFIG.previewTime : CONFIG.studyTime;
+    const required = ["fixation", "blank", "feedback", "iti"];
+    const names = [...required, "instruction_1", "instruction_2", "instruction_3",
+      "instruction_4", "sound_page", "rest", "thankyou"];
+    const extra = Object.keys(t).find(key => !names.includes(key));
+    if (extra) throw Error("不明的時間設定：" + extra);
+    for (const name of names) {
+      const value = t[name];
+      if (value === null && !required.includes(name)) continue;
+      const min = name === "iti" || name === "blank" ? 0 : 1;
+      if (!Number.isSafeInteger(value) || value < min || value > 2147483647) {
+        throw Error(`請檢查 ${demo ? "previewTime" : "studyTime"}.${name} 的毫秒數。`);
+      }
+    }
+    return t;
+  }
+
+  // 用设置页的顺序反推试跑场次对应的到访次数。正式任务始终读取原来的表单。
+  function previewAssignment(groups, form, options = CONFIG.preview) {
+    const group = options.group === null ? form.experimental_set : String(options.group).trim().toUpperCase().replace(/^L/, "E");
+    const session = options.session === null ? form.session : String(options.session).trim().toUpperCase();
+    if (!Object.hasOwn(groups, group)) throw Error("請檢查 preview.group，需為 L01 至 L12。");
+    if (!/^S[123]$/.test(session)) throw Error("請檢查 preview.session，需為 S1、S2 或 S3。");
+    const order = form.session_order;
+    return assignment(groups, group, order, order.indexOf(session[1]) + 1);
+  }
+
+  // 例如 L01 对应 E01。材料顺序为 312 时，第二次到访取第二位数字，即 S1。
+  function assignment(groups, list, order, visit) {
+    if (!Object.hasOwn(groups, list) || !orders.includes(order) || ![1, 2, 3].includes(visit)) {
+      throw Error("請核對組別、到訪次數及材料順序。");
+    }
+    const group = groups[list];
+    const session = "S" + order[visit - 1];
+    return {experimental_set: list, set1: group.word_set, set2: group.nonword_set,
+      visit, session_order: order, session, n_trials: group.counts[session]};
+  }
+
+  // 先检查完整材料，再筛选试跑子集。相同的种子可重现两次随机排列。
+  function plan(raw, config, seed, demo, opts = CONFIG.preview) {
+    if (raw.release !== release || raw.list !== config.experimental_set ||
+        raw.session !== config.session || raw.practice !== 6 || raw.rows.length !== raw.practice + config.n_trials) {
+      throw Error("材料版本、組別或題數不符。");
+    }
+    const items = raw.rows.map(row => Object.fromEntries(raw.keys.map((key, i) => [key, row[i]])));
+    if (new Set(items.map(x => x.experiment_id)).size !== items.length ||
+        new Set(items.map(x => x.current_stimuli)).size !== items.length ||
+        items.some((x, i) => !Object.hasOwn(keyFor, x.lexicality) || (i < raw.practice ?
+          x.source_list === raw.list : x.source_list !== raw.list || x.source_session !== raw.session))) {
+      throw Error("材料重複或分組不符。");
+    }
+    function random() {
+      let t = seed = (seed + 0x6D2B79F5) | 0;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    }
+    // 两类任务共用相同的随机数序列。保持先练习、后正式的顺序，旧记录才能重现。
+    function shuffle(pool) {
+      for (let i = pool.length - 1; i > 0; --i) {
+        const j = Math.floor(random() * (i + 1));
+        [pool[i], pool[j]] = [pool[j], pool[i]];
+      }
+      return pool;
+    }
+    function balanced(pool) {
+      const words = pool.filter(x => x.lexicality === "word");
+      const nonwords = pool.filter(x => x.lexicality === "nonword");
+      if (words.length !== nonwords.length) throw Error("真詞和非詞數量不相等。");
+      return {words, nonwords};
+    }
+    const warmup = items.slice(0, raw.practice);
+    const pool = items.slice(raw.practice);
+    const warm = balanced(warmup);
+    const {words, nonwords} = balanced(pool);
+    let practice, main, count;
+    if (!demo) {
+      // 正式实验只使用原始分组。试跑的筛选、题数和随机开关都不会进入这一分支。
+      practice = shuffle(warmup);
+      main = shuffle(pool);
+      count = 3;
+    } else {
+      if (!Array.isArray(opts.items)) throw Error("preview.items 必須是陣列，例如 [\"一則\", \"00104\"]。");
+      if (typeof opts.shuffle !== "boolean" || typeof opts.practice !== "boolean") {
+        throw Error("preview.shuffle 和 preview.practice 只能填 true 或 false。");
+      }
+      if (!Number.isSafeInteger(opts.breaks) || opts.breaks < 0) throw Error("preview.breaks 必須是非負整數。");
+      practice = opts.practice ? shuffle(warm.words.concat(warm.nonwords)) : [];
+      if (opts.items.length) {
+        // 允许只试一个词或只试真词。按当前场次查找，不能用练习题、其他场次或重复题代替。
+        const seen = new Set();
+        main = opts.items.map(value => {
+          if (typeof value !== "string" || !value.trim()) throw Error("試跑詞或 ID 請用雙引號，並保留前導零。");
+          const query = value.trim();
+          const hits = pool.filter(x => x.experiment_id === query || x.form === query);
+          if (!hits.length) throw Error(`${raw.list} · ${raw.session} 正式題找不到「${query}」。請核對詞形或 ID。`);
+          if (hits.length > 1) throw Error(`「${query}」對應多題，請改填 experiment_id。`);
+          const item = hits[0];
+          if (seen.has(item.experiment_id)) throw Error(`試跑題目重複：${item.form}。`);
+          seen.add(item.experiment_id);
+          return item;
+        });
+      } else {
+        const n = opts.perClass;
+        if (!Number.isSafeInteger(n) || n < 1 || n > words.length) {
+          throw Error(`preview.perClass 必須是 1 至 ${words.length} 的整數。`);
+        }
+        main = words.slice(0, n).concat(nonwords.slice(0, n));
+      }
+      if (opts.shuffle) shuffle(main);
+      count = Math.min(opts.breaks, main.length - 1);
+    }
+    // 休息点只根据主任务题数计算，短名单不会在同一位置连续休息。
+    const breaks = Array.from({length: count}, (_, i) => Math.round((i + 1) * main.length / (count + 1)));
+    return {practice, main, breaks};
+  }
+
+  // 早期记录还没有保存时长，按当时的固定值核对。这是历史版本标识，无需跟着 CONFIG 改。
+  const legacyTiming = "500/120/250/1000///////";
+  // 使用固定的字段顺序，避免仅移动设置行就导致无法续做。
+  function timingKey(t) {
+    return [t.fixation, t.blank, t.feedback, t.iti, t.instruction_1, t.instruction_2,
+      t.instruction_3, t.instruction_4, t.sound_page, t.rest, t.thankyou].join("/");
+  }
+
+  // 只核对当前参与者、组别和场次的最新一次正式记录，避免恢复已放弃的旧任务。
+  function checkpoint(raw, c, idnum, history) {
+    const matches = history.filter(r => r.mode === "study" && r.idnum === idnum &&
+      r.experimental_set === c.experimental_set && r.session === c.session);
+    if (!matches.length) return null;
+    const latest = matches.reduce((a, b) => a.run_id > b.run_id ? a : b);
+    const rows = matches.filter(r => r.run_id === latest.run_id).sort((a, b) => a.seq - b.seq);
+    const first = rows[0];
+    const incompatible = {status: "incompatible"};
+    if (!first.run_id || !Number.isInteger(first.seed) || first.seed < 0 || first.seed > 0xffffffff ||
+        first.release !== release || first.session_order !== c.session_order || first.visit !== c.visit) {
+      return incompatible;
+    }
+    const timing = getTiming(false);
+    const expectedTiming = timingKey(timing);
+    const original = plan(raw, c, first.seed, false);
+    const all = original.practice.concat(original.main);
+    const n = original.practice.length;
+    // 按原种子重建全部题序，逐行核对已保存部分。旧记录按原有时间参数处理。
+    for (const [i, row] of rows.entries()) {
+      const item = all[i];
+      const practice = i < n;
+      const validResponse = row.response === "timeout"
+        ? timing.sound_page !== null && row.rt === null && row.correct === 0
+        : ["a", "l"].includes(row.response) && Number.isFinite(row.rt) && row.rt >= 0;
+      if (!validResponse || !item || row.seq !== i + 1 || row.seed !== first.seed || row.release !== release ||
+          row.visit !== c.visit || row.session_order !== c.session_order ||
+          row.set1 !== c.set1 || row.set2 !== c.set2 || row.n_trials !== c.n_trials ||
+          row.practice_trials !== n || row.experiment_id !== item.experiment_id ||
+          row.lexicality !== item.lexicality || row.current_stimuli !== item.current_stimuli ||
+          row.trial_types !== (practice ? "practice_trial" : "experiment_trial") ||
+          row.trialnum !== (practice ? i + 1 : i + 1 - n) ||
+          row.blocknum !== (practice ? 0 : 1 + original.breaks.filter(k => k <= i - n).length) ||
+          (row._timing ?? legacyTiming) !== expectedTiming) {
+        return incompatible;
+      }
+    }
+    if (rows.length === all.length) return {status: "complete"};
+    return {status: "partial", rows, plan: original};
+  }
+
+  // 从已保存行数推算练习进度、主任务进度和下个区块。练习为第 0 块。
+  function progress(plan, count) {
+    const practice = Math.min(count, plan.practice.length);
+    const main = count - practice;
+    return {practice, main, block: 1 + plan.breaks.filter(n => n <= main).length};
+  }
+
+  // RT 单位是毫秒。200–3000 只用于分析标记，作答截止时间由 sound_page 单独控制。
+  function score(item, response, rt) {
+    const expected = keyFor[item.lexicality];
+    if (response === "timeout" && rt === null) {
+      return {response, correct_response: expected, correct: 0, rt: null, rt_outside_200_3000: 1};
+    }
+    if (!["l", "a"].includes(response) || !Number.isFinite(rt) || rt < 0) throw Error("無效反應。");
+    return {response, correct_response: expected, correct: Number(response === expected),
+      rt: +rt.toFixed(3), rt_outside_200_3000: Number(rt < 200 || rt > 3000)};
+  }
+
+  // 首行决定列名。统一加引号并写入 UTF-8 字节顺序标记，方便用表格软件打开。
+  function csv(rows) {
+    const fields = Object.keys(rows[0]);
+    const quote = x => '"' + String(x ?? "").replaceAll('"', '""') + '"';
+    return "\uFEFF" + [fields, ...rows.map(r => fields.map(k => r[k]))]
+      .map(row => row.map(quote).join(",")).join("\r\n") + "\r\n";
+  }
+  return {release, getTiming, timingKey, orders, assignment, previewAssignment, plan, checkpoint, progress, score, csv};
+})();
+</script>
+
   <title>ALD Air · 粵語聽覺詞彙判斷</title>
   <link rel="icon" href="data:,">
-  <!-- These local libraries run the timeline and clickable pages. Edit this file for task changes. -->
+  <!-- 本地 jsPsych 库负责页面顺序和按钮交互。自定义任务时无需改动这两个文件。 -->
   <script src="vendor/jspsych.js"></script>
   <script src="vendor/plugin-html-button-response.js"></script>
   <style>
-/* Shared appearance. Change the page background and font here, and the key outlines under kbd. */
+/* 全局字体和背景。下方 kbd 控制 A、L 按键示意图。 */
 :root {
   font-family: -apple-system, BlinkMacSystemFont, "PingFang HK", "Microsoft JhengHei", sans-serif;
   color: white;
@@ -45,10 +272,11 @@ button {
   color: black; background: white; font-size: 20px; padding: 12px 32px; font-weight: 550;
 }
 button:disabled { opacity: .5; cursor: wait; }
+#preview:disabled { cursor: not-allowed; }
 button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid white; outline-offset: 4px; }
 button:hover { filter: brightness(.92); }
 
-/* Share the instruction layout and typography with the operator screens. */
+/* 设置页、续做弹窗和参与者说明页共用排版。 */
 #setup, .panel, #resumeDialog {
   width: min(92vw, 900px); padding: 28px 0; text-align: center;
   font-size: clamp(18px, 2vw, 24px); line-height: 1.65;
@@ -61,7 +289,7 @@ button:hover { filter: brightness(.92); }
 #setup p, .panel p, #resumeDialog p { margin: 12px 0; }
 .panel small { font-size: .8em; }
 
-/* Setup fields use the same black fill and white outline as the A/L keys. */
+/* 输入框沿用按键示意图的黑底白边。 */
 #setup, #resumeDialog { color-scheme: dark; background: black; color: white; }
 #settings, #loading { width: 100%; }
 #setup .intro { margin: 0 0 28px; }
@@ -112,7 +340,8 @@ button:hover { filter: brightness(.92); }
 .tools { margin-top: 16px; gap: 4px 32px; }
 #setup .storage { margin: 8px 0 0; }
 #setup #error { white-space: pre-line; overflow-wrap: anywhere; max-width: 100%; font-weight: bold; }
-#setup #error:empty { display: none; }
+#setup #error:empty, #previewError:empty { display: none; }
+#previewError { overflow-wrap: anywhere; font-size: .8em; }
 #loading progress { width: min(100%, 460px); height: 6px; border: none; appearance: none; background: #444; }
 #loading progress::-webkit-progress-bar { background: #444; }
 #loading progress::-webkit-progress-value { background: white; }
@@ -143,7 +372,7 @@ button:hover { filter: brightness(.92); }
   .fields { grid-template-columns: 1fr; }
 }
 
-/* The participant sees white on black. No persistent labels or progress bar during trials. */
+/* 试次期间只显示星号或黑屏，隐藏光标和进度条。 */
 body.running, #task { background: black; color: white; }
 #task { position: fixed; inset: 0; overflow: auto; text-align: center; outline: none; }
 #task .jspsych-html-button-response-button:has(button:disabled) { pointer-events: none; }
@@ -158,12 +387,12 @@ kbd { display: block; width: 66px; margin: auto auto 8px; font: bold 35px/62px s
   </style>
 </head>
 <body>
-  <!-- [SETUP] Edit visible labels here. JavaScript uses the element IDs to read and update the form. -->
+  <!-- 研究员设置页。可修改文字，保留元素 ID 供下方程序读写。 -->
   <main id="setup">
     <h1>研究員設定</h1>
     <p class="intro">請按分組表輸入資料。三次到訪請使用相同的組別及材料順序。</p>
     <form id="settings" autocomplete="off">
-      <!-- The order determines which material session is shown on each visit. init() fills the menus. -->
+      <!-- 组别与材料顺序由 init() 填充。到访次数和材料顺序共同决定正式场次。 -->
       <div class="fields">
         <label>參加者編號<input id="idnum" maxlength="40" placeholder="例如 001" required pattern="[a-zA-Z0-9][a-zA-Z0-9_\-]{0,39}" title="請用英文字母或數字開頭，可包含連字號或底線"></label>
         <label>實驗組別<select id="list"></select></label>
@@ -171,27 +400,28 @@ kbd { display: block; width: 66px; margin: auto auto 8px; font: bold 35px/62px s
         <label>本次到訪<select id="visit"><option value="1">第 1 次</option><option value="2">第 2 次</option><option value="3">第 3 次</option></select></label>
       </div>
       <div id="summary" aria-live="polite"></div>
-      <!-- Staff can audition or replace the error cue. This is separate from the required participant check. -->
+      <!-- 研究员可以试听或选择提示音。参与者仍需在第三页试音。 -->
       <div class="audio">
-        <div>答錯時播放<span id="toneName">250 ms 合成提示音</span></div>
+        <div>答錯時播放<span id="toneName">合成提示音</span></div>
         <div class="actions"><button type="button" id="hear" class="link">試聽</button>
           <button type="button" id="choose" class="link">選用 WAV 檔</button>
           <input id="toneFile" type="file" accept=".wav" hidden></div>
       </div>
       <label class="check"><input id="consent" type="checkbox" required>已核對分組，並已按研究程序取得參加者的知情同意。</label>
       <p id="local" hidden>直接開啟時，請選擇包含 Audio_file 或 words_by_set_1216 的實驗資料夾。如瀏覽器不支援，請使用 Start ALD.command。</p>
-      <!-- Study submits the form and requires consent. Preview and recovery have separate click handlers. -->
+      <!-- 正式任务需勾选知情同意。试跑和导出不会提交正式表单。 -->
       <button class="primary" id="start" type="submit">載入本次材料</button>
       <div class="tools">
-        <button class="link" id="preview" type="button">研究員試跑 · 14 題</button>
+        <button class="link" id="preview" type="button">研究員試跑</button>
         <button class="link" id="recover" type="button">匯出先前紀錄</button>
       </div>
+      <p id="previewError" role="alert"></p>
     </form>
     <div id="loading" hidden><progress value="0" max="1"></progress><p role="status"></p></div>
     <p id="error" role="alert"></p>
     <p class="storage">資料只儲存在本機</p>
   </main>
-  <!-- chooseAttempt() fills in the saved progress. The button values select resume, restart or cancel. -->
+  <!-- 续做对话框。chooseAttempt() 写入进度，按按钮值决定继续、重新开始或取消。 -->
   <dialog id="resumeDialog" aria-labelledby="resumeTitle" aria-describedby="resumeProgress">
     <form method="dialog">
       <h2 id="resumeTitle">偵測到尚未完成的實驗</h2>
@@ -205,177 +435,15 @@ kbd { display: block; width: 66px; margin: auto auto 8px; font: bold 35px/62px s
       </div>
     </form>
   </dialog>
-  <!-- After successful preload, jsPsych replaces the contents of this element for each page. -->
+  <!-- 录音加载成功后，jsPsych 在这里逐页显示实验。 -->
   <div id="task" hidden></div>
   <noscript>請啟用 JavaScript。</noscript>
 
-<!-- Design, scoring and CSV format -->
-<script id="design">
-"use strict";
-
-// Pure design and scoring functions, also used in the offline tests.
-const ALD = (() => {
-  const release = "clp_joint_20261216_balanced";
-  // [TIMING] Change the four values here, in milliseconds (1000 ms = 1 second).
-  // fixation  500   White *** before each recording. Try 800 for a longer fixation.
-  // blank     120   Target gap from removing *** to audio onset. See schedule() for the minimum lead.
-  // feedback  250   Silence if correct, error tone if wrong. Also sets the headphone check duration cap.
-  // iti      1000   Extra blank time after feedback. Try 600 for a faster next trial.
-  // The default post-response wait is 250 + 1000 = 1250 ms, subject to saving and screen refresh.
-  // These settings affect BOTH modes. Try changes on a local copy with 研究員試跑 only.
-  // If changing feedback, also review the 250 ms labels and sine_440Hz_250ms in startRun().
-  // For self-paced instructions see [PAGES]. The response window has no timeout.
-  const timing = {fixation: 500, blank: 120, feedback: 250, iti: 1000};
-  const orders = ["123", "132", "213", "231", "312", "321"];
-  // This maps correct answers. A key change also needs score(), startDecision() and the displayed instructions.
-  const keyFor = {word: "l", nonword: "a"};
-
-  // Example: L01 maps to E01. With order 312, visit 2 selects the second digit (1), hence E01_S1.
-  function assignment(groups, list, order, visit) {
-    if (!Object.hasOwn(groups, list) || !orders.includes(order) || ![1, 2, 3].includes(visit)) {
-      throw Error("請核對組別、到訪次數及材料順序。");
-    }
-    const group = groups[list];
-    const session = "S" + order[visit - 1];
-    return {experimental_set: list, set1: group.word_set, set2: group.nonword_set,
-      visit, session_order: order, session, n_trials: group.counts[session]};
-  }
-
-  // Mulberry32 and Fisher–Yates. A recorded seed reproduces both shuffles.
-  // Validate all rows BEFORE selecting a preview. Deleting rows breaks the count and resume checks.
-  function plan(raw, config, seed, demo) {
-    if (raw.release !== release || raw.list !== config.experimental_set ||
-        raw.session !== config.session || raw.practice !== 6 || raw.rows.length !== raw.practice + config.n_trials) {
-      throw Error("材料版本、組別或題數不符。");
-    }
-    const items = raw.rows.map(row => Object.fromEntries(raw.keys.map((key, i) => [key, row[i]])));
-    if (new Set(items.map(x => x.experiment_id)).size !== items.length ||
-        new Set(items.map(x => x.current_stimuli)).size !== items.length ||
-        items.some((x, i) => !Object.hasOwn(keyFor, x.lexicality) || (i < raw.practice ?
-          x.source_list === raw.list : x.source_list !== raw.list || x.source_session !== raw.session))) {
-      throw Error("材料重複或分組不符。");
-    }
-    function random() {
-      let t = seed = (seed + 0x6D2B79F5) | 0;
-      t = Math.imul(t ^ (t >>> 15), t | 1);
-      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-    }
-    // previewCount is per lexical class. Take the first N of each class in preview, then shuffle together.
-    function mixed(pool, previewCount) {
-      const words = pool.filter(x => x.lexicality === "word");
-      const nonwords = pool.filter(x => x.lexicality === "nonword");
-      if (words.length !== nonwords.length) throw Error("真詞和非詞數量不相等。");
-      const mix = demo ? words.slice(0, previewCount).concat(nonwords.slice(0, previewCount)) : pool;
-      for (let i = mix.length - 1; i > 0; --i) {
-        const j = Math.floor(random() * (i + 1));
-        [mix[i], mix[j]] = [mix[j], mix[i]];
-      }
-      return mix;
-    }
-    // [PREVIEW] The first six rows are reserved practice items (3 words + 3 nonwords).
-    // Keep them intact. The remaining rows are the selected session’s main pool.
-    // For a quick 10-trial check, change only the final 4 in the main line below to 2.
-    // This gives 6 practice + 2 words + 2 nonwords. Study ignores previewCount.
-    // Use at least 2 per class to keep three distinct breaks before the end.
-    // The setup summary describes the full study. The preview button text “14 題” is static.
-    // For a local edit you can rename that button to “研究員試跑” while testing.
-    const practice = mixed(items.slice(0, raw.practice), 3);
-    const main = mixed(items.slice(raw.practice), 4);
-    // [PICK ITEMS] Optional alternative to changing 4 above. Test four exact E01_S1 items.
-    // In a local copy, remove the leading // from the lines between BEGIN and END.
-    // Save, reload and click 研究員試跑 for L01, order 123, visit 1. Re-comment to restore.
-    // To use another session, change both the guard and IDs. Search for "E01_S1":{ in
-    // [MATERIALS] to see raw.keys and rows. Use experiment_id strings, including leading zeros.
-    // The examples are 一則, 人證, 不印 and 應教. The subset comes from the full main pool.
-    // Keep equal numbers of words and nonwords. The six practice items stay separate.
-    // BEGIN PICK ITEMS
-    // if (demo && raw.list === "E01" && raw.session === "S1") {
-    //   const keep = new Set(["00022", "00104", "NW00273", "NW07260"]);
-    //   const picked = items.slice(raw.practice).filter(x => keep.has(x.experiment_id));
-    //   if (picked.length !== keep.size || picked.length < 4) throw Error("Check the IDs and session.");
-    //   main.splice(0, main.length, ...mixed(picked, picked.length / 2));
-    // }
-    // END PICK ITEMS
-    //
-    // Breaks use positions in the final main list. Four main trials give breaks after 1, 2 and 3.
-    // If changing their number, also update showSummary() and instruction_4.
-    const breaks = [1, 2, 3].map(k => Math.round(k * main.length / 4));
-    return {practice, main, breaks};
-  }
-
-  // Run IDs start with UTC time. An older abandoned attempt must never displace a newer run.
-  // Rebuild the saved order with the original seed. Resume only if every completed row still matches.
-  function checkpoint(raw, c, idnum, history) {
-    const matches = history.filter(r => r.mode === "study" && r.idnum === idnum &&
-      r.experimental_set === c.experimental_set && r.session === c.session);
-    if (!matches.length) return null;
-    const latest = matches.reduce((a, b) => a.run_id > b.run_id ? a : b);
-    const rows = matches.filter(r => r.run_id === latest.run_id).sort((a, b) => a.seq - b.seq);
-    const first = rows[0];
-    const incompatible = {status: "incompatible"};
-    if (!first.run_id || !Number.isInteger(first.seed) || first.seed < 0 || first.seed > 0xffffffff ||
-        first.release !== release || first.session_order !== c.session_order || first.visit !== c.visit) {
-      return incompatible;
-    }
-    const original = plan(raw, c, first.seed, false);
-    const all = original.practice.concat(original.main);
-    const n = original.practice.length;
-    // Verify the entire saved prefix, including records written before resume support.
-    for (const [i, row] of rows.entries()) {
-      const item = all[i];
-      const practice = i < n;
-      if (!item || row.seq !== i + 1 || row.seed !== first.seed || row.release !== release ||
-          row.visit !== c.visit || row.session_order !== c.session_order ||
-          row.set1 !== c.set1 || row.set2 !== c.set2 || row.n_trials !== c.n_trials ||
-          row.practice_trials !== n || row.experiment_id !== item.experiment_id ||
-          row.lexicality !== item.lexicality || row.current_stimuli !== item.current_stimuli ||
-          row.trial_types !== (practice ? "practice_trial" : "experiment_trial") ||
-          row.trialnum !== (practice ? i + 1 : i + 1 - n) ||
-          row.blocknum !== (practice ? 0 : 1 + original.breaks.filter(k => k <= i - n).length) ||
-          !["a", "l"].includes(row.response) || !Number.isFinite(row.rt) || row.rt < 0) {
-        return incompatible;
-      }
-    }
-    if (rows.length === all.length) return {status: "complete"};
-    return {status: "partial", rows, plan: original};
-  }
-
-  // Convert the saved row count to practice and main offsets. Block 0 is practice, blocks 1–4 are main.
-  function progress(plan, count) {
-    const practice = Math.min(count, plan.practice.length);
-    const main = count - practice;
-    return {practice, main, block: 1 + plan.breaks.filter(n => n <= main).length};
-  }
-
-  // RT is in milliseconds. The 200–3000 ms rule only flags responses for analysis. It never ends a trial.
-  function score(item, response, rt) {
-    const expected = keyFor[item.lexicality];
-    if (!["l", "a"].includes(response) || !Number.isFinite(rt) || rt < 0) throw Error("無效反應。");
-    return {response, correct_response: expected, correct: Number(response === expected),
-      rt: +rt.toFixed(3), rt_outside_200_3000: Number(rt < 200 || rt > 3000)};
-  }
-
-  // The first row supplies the column order. Quote all values and add a UTF-8 BOM for spreadsheet readers.
-  function csv(rows) {
-    const fields = Object.keys(rows[0]);
-    const quote = x => '"' + String(x ?? "").replaceAll('"', '""') + '"';
-    return "\uFEFF" + [fields, ...rows.map(r => fields.map(k => r[k]))]
-      .map(row => row.map(quote).join(",")).join("\r\n") + "\r\n";
-  }
-  return {release, timing, orders, assignment, plan, checkpoint, progress, score, csv};
-})();
-</script>
-
-<!-- ALD experiment. The participant timeline comes first, followed by setup and audio helpers. -->
+<!-- 参与者页面和试次流程。页面文字在各自的 stimulus 里，时长在文件顶部。 -->
 <script>
 "use strict";
 
-/* ALD Air. The study operator selects a fixed list and visit order.
-   Only the six practice trials and the chosen session enter the timeline. */
 const $ = id => document.getElementById(id);
-// T refers to [TIMING]. Keep the phase durations, audio cue and exported timing fields in sync.
-const T = ALD.timing;
 const settings = $("settings");
 const localFiles = location.protocol === "file:";
 const query = new URLSearchParams(location.hash.slice(1) || location.search);
@@ -384,14 +452,10 @@ let jsPsych, ctx, db, customTone;
 let ALD_GROUPS, all_stimuli_lists;
 let live = false;
 
-// Participant pages and trial order. Edit the stimulus and choices of each page here.
-// [PAGES] Page definitions describe what to show. timeline.push(...) sets the order.
-// Fresh visit: instruction_1 → instruction_2 → instruction_3 → practice_block →
-// instruction_4 → experiment_block (with rest_if) → thankyou.
-// A resumed visit starts with instruction_3 and only schedules unfinished items.
-// Edit stimulus for displayed HTML and choices for the button text. Keep IDs used by callbacks.
-// Button pages wait for a click by default. See the disabled timeout example in instruction_2.
+// timeline.push 决定实际顺序：欢迎 → 按键说明 → 试音 → 练习 → 主任务说明 → 主任务与休息 → 感谢。
+// 续做从试音开始，只排入尚未完成的题目。choices 是按钮文字，修改文案时请保留回调使用的 ID。
 function timelineFor(run) {
+  const T = run.timing;
   var timeline = [];
   var practice_list = run.plan.practice;
   var experiment_list = run.plan.main;
@@ -403,10 +467,11 @@ function timelineFor(run) {
   const title = run.demo ? "研究員試跑 · " : "";
   const next = '<button id="next">%choice%</button>';
 
-  // Welcome and task definition. Show once at the start of a new visit.
+  // 第 1 页：欢迎和任务介绍。只有新任务显示。
   var instruction_1 = {
     type: jsPsychHtmlButtonResponse,
     data: {screen: "instruction_1"},
+    trial_duration: T.instruction_1,
     stimulus: `
       <section class="panel">
         <h2>${title}粵語聽覺詞彙判斷</h2>
@@ -420,14 +485,11 @@ function timelineFor(run) {
   };
   if (!resuming) timeline.push(instruction_1);
 
-  // A/L instructions. The two kbd elements are visual labels. startDecision() listens for actual keys.
+  // 第 2 页：A、L 键位说明。实际按键监听在 startDecision() 中。
   var instruction_2 = {
     type: jsPsychHtmlButtonResponse,
-    // [PAGE TIMEOUT] Uncomment the next property for a 5-second maximum in preview only.
-    // A click can still advance earlier. Set 8000 for 8 seconds, or 2000 for 2 seconds.
-    // stimulus_duration alone hides the text without advancing the page.
-    // trial_duration: run.demo ? 5000 : null,
     data: {screen: "instruction_2"},
+    trial_duration: T.instruction_2,
     stimulus: `
       <section class="panel">
         <h2>如何作答</h2>
@@ -445,28 +507,28 @@ function timelineFor(run) {
   };
   if (!resuming) timeline.push(instruction_2);
 
-  // At a break boundary the headphone page also serves as the self-paced rest.
+  // 在休息点续做时，试音页也会显示休息提示。
   const resumePrompt = inPractice ? `接下來是第 ${done.practice + 1} 題練習。` :
     `接下來是正式部分第 ${done.main + 1} 題。`;
   const breakPrompt = run.plan.breaks.includes(done.main)
     ? `現在是第 ${done.block - 1} 次休息，請休息片刻，準備好後再繼續。` : "";
 
-  // Headphone check on every start or resume. Keep this page self-paced so a timeout cannot bypass the check.
+  // 第 3 页：试音。自动翻页的倒计时只在试音完整播放后启动。
   var instruction_3 = {
     type: jsPsychHtmlButtonResponse,
     data: {screen: "instruction_3"},
     stimulus: `
       <section class="panel">
-        <h2>${resuming ? "繼續實驗" : "準備練習"}</h2>
-        <p>${resuming ? breakPrompt + resumePrompt : `先做 ${practice_list.length} 題練習。`}</p>
+        <h2>${resuming ? "繼續實驗" : inPractice ? "準備練習" : "試聽提示音"}</h2>
+        <p>${resuming ? breakPrompt + resumePrompt : inPractice ? `先做 ${practice_list.length} 題練習。` : "本次試跑略過練習。"}</p>
         <p>聽到非詞請按 A，聽到真詞請按 L。</p>
         <p>請先試聽答錯時的提示音。若聽不到或音量不適，請通知研究員。</p>
         <button type="button" class="secondary" id="testTone">試聽提示音</button>
         <p id="toneError" role="alert"></p>
       </section>`,
-    choices: [resuming ? "繼續" : "開始練習"],
+    choices: [resuming || !inPractice ? "繼續" : "開始練習"],
     button_html: '<button id="next" disabled>%choice%</button>',
-    on_load: () => setupHeadphoneCheck(run.feedback),
+    on_load: () => setupHeadphoneCheck(run.feedback, T),
     on_finish: () => {
       if (resuming) run.info.resume_timestamp = new Date().toISOString();
       if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
@@ -476,10 +538,8 @@ function timelineFor(run) {
   };
   timeline.push(instruction_3);
 
-  // The same listener and Web Audio clock span the five phases of a decision.
-  // The CSV and the recovery database contain exactly one row per decision.
-  // [TRIAL] Each phase finishes when its async action resolves. The action itself must use
-  // trial_duration for it to have an effect. Adding that property to sound_page alone does nothing.
+  // 每题有五个阶段，共用同一套按键监听与音频时钟。每道题只保存一行结果。
+  // 每个阶段执行完自己的异步操作后，才通知 jsPsych 进入下一阶段。
   class ALDPhase {
     static info = {name: "ald-phase", parameters: {
       action: {type: jsPsychModule.ParameterType.FUNCTION}
@@ -494,7 +554,7 @@ function timelineFor(run) {
     }
   }
 
-  // 1. Arm the key listener and show *** for T.fixation. The measured duration follows screen refreshes.
+  // ① 显示星号并开始监听按键。屏幕刷新率会影响实际时长。
   var fixation = {
     type: ALDPhase,
     data: {screen: "fixation"},
@@ -513,19 +573,19 @@ function timelineFor(run) {
     }
   };
 
-  // 2. The screen is already blank. Schedule playback now so the first audio frame targets T.blank.
+  // ② 移除星号后先安排录音，再等到预计的声音起点。
   var blank_page = {
     type: ALDPhase,
     data: {screen: "blank_page"},
     trial_duration: T.blank,
     action: async (el, page) => {
       trial.target = schedule(trial.buffer, trial.blank + page.trial_duration);
+      if (T.sound_page !== null) trial.armDeadline(trial.target.onset + T.sound_page);
       await until(trial.target.onset);
     }
   };
 
-  // 3. Wait for the first valid A/L response, even if the recording has finished.
-  // A response stops playback. RT starts at estimated audio onset, not at the start of fixation.
+  // ③ 从预计的录音起点计时，接受第一次有效按键。若已设置时限，超时也会结束播放。
   var sound_page = {
     type: ALDPhase,
     data: {screen: "sound_page"},
@@ -533,13 +593,13 @@ function timelineFor(run) {
       const {key, stamp} = await trial.response;
       trial.target.node.stop();
       trial.listeners.abort();
-      trial.result = ALD.score(trial.item, key, stamp - trial.target.onset);
+      trial.result = ALD.score(trial.item, key, stamp === null ? null : stamp - trial.target.onset);
       trial.stamp = stamp;
       return {...trial.result, experiment_id: trial.item.experiment_id};
     }
   };
 
-  // 4. Start the feedback window and save one response while it runs. Both outcomes use the same duration.
+  // ④ 开始反馈并保存结果。答对时静音，答错或超时时播放提示音，持续时间相同。
   var feedback_interval = {
     type: ALDPhase,
     data: {screen: "feedback_interval"},
@@ -549,12 +609,12 @@ function timelineFor(run) {
       if (!trial.result.correct) play(run.feedback, ctx.currentTime, page.trial_duration / 1000);
       const row = responseRow(run, trial);
       run.saved.push(row);
-      trial.written = save(row).catch(error => error);
+      trial.written = save({...row, _timing: ALD.timingKey(T)}).catch(error => error);
       await until(trial.feedbackStart + page.trial_duration);
     }
   };
 
-  // 5. Wait until feedback start + feedback + ITI, then confirm the write before starting another item.
+  // ⑤ 从反馈开始计算反馈加空屏的总时长。确认保存成功后才进入下一题。
   var interval = {
     type: ALDPhase,
     data: {screen: "interval"},
@@ -566,16 +626,16 @@ function timelineFor(run) {
     }
   };
 
-  // [BLOCKS] Breaks are self-paced. The progress text is evaluated each time the break appears.
-  // The block number advances on exit. rest_if checks completed main trials only.
+  // 条件休息页。只检查已完成的主任务题数，离开休息页时进入下一块。
   var rest = {
     type: jsPsychHtmlButtonResponse,
     data: {screen: "rest"},
+    trial_duration: T.rest,
     stimulus: () => `
       <section class="panel">
         <h2>休息 ${blocknum} / ${run.plan.breaks.length}</h2>
         <p>已完成 ${trial.number} / ${experiment_list.length} 題。</p>
-        <p>請休息片刻，準備好後按「繼續」。</p>
+        <p>${T.rest === null ? "請休息片刻，準備好後按「繼續」。" : `休息 ${T.rest / 1000} 秒後自動繼續，也可按「繼續」。`}</p>
       </section>`,
     choices: ["繼續"],
     button_html: next,
@@ -587,8 +647,7 @@ function timelineFor(run) {
     conditional_function: () => run.plan.breaks.includes(trial.number)
   };
 
-  // ALD.plan already shuffled both lists with the seed recorded in the CSV.
-  // One timeline variable per remaining practice item. Leave randomize_order off for reproducible resume.
+  // 练习列表已按种子打乱，保留 randomize_order 为 false，保证续做不会再次洗牌。
   var practice_block = {
     timeline: [fixation, blank_page, sound_page, feedback_interval, interval],
     timeline_variables: practice_list.slice(done.practice).map((item, i) =>
@@ -597,14 +656,17 @@ function timelineFor(run) {
   };
   if (inPractice) timeline.push(practice_block);
 
-  // Transition from practice to main. The displayed count follows the actual main list, including previews.
+  // 第 4 页：说明接下来的实际题数和休息次数。续做主任务时自动跳过。
+  const breakText = run.plan.breaks.length === 3 ? "，期間有三次休息" :
+    run.plan.breaks.length ? `，期間有 ${run.plan.breaks.length} 次休息` : "";
   var instruction_4 = {
     type: jsPsychHtmlButtonResponse,
     data: {screen: "instruction_4"},
+    trial_duration: T.instruction_4,
     stimulus: `
       <section class="panel">
-        <h2>${title}練習完成</h2>
-        <p>接下來有 ${experiment_list.length} 題，期間有三次休息。</p>
+        <h2>${title}${practice_list.length ? "練習完成" : "準備開始"}</h2>
+        <p>接下來有 ${experiment_list.length} 題${breakText}。</p>
         <p>請繼續用左手食指按 A 表示非詞，右手食指按 L 表示真詞。<br>
         準備好後，請按「開始正式部分」。</p>
       </section>`,
@@ -615,7 +677,7 @@ function timelineFor(run) {
   };
   if (!done.main) timeline.push(instruction_4);
 
-  // Repeat the five phases for each remaining main item. Offset numbering by completed items on resume.
+  // 主任务只排入未完成的题目。续做时保留原来的题号和区块号。
   var experiment_block = {
     timeline: [fixation, blank_page, sound_page, feedback_interval, interval, rest_if],
     timeline_variables: experiment_list.slice(done.main).map((item, i) =>
@@ -624,10 +686,11 @@ function timelineFor(run) {
   };
   timeline.push(experiment_block);
 
-  // Download automatically when this page appears. Clicking 結束 goes to the manual re-download screen.
+  // 进入感谢页时自动下载 CSV。翻页后仍可再次下载。
   var thankyou = {
     type: jsPsychHtmlButtonResponse,
     data: {screen: "thankyou_page"},
+    trial_duration: T.thankyou,
     stimulus: `
       <section class="panel">
         <h2>${run.demo ? "試跑完成" : "感謝您的參與"}</h2>
@@ -646,9 +709,27 @@ function timelineFor(run) {
   return timeline;
 }
 
-// Read the current form each time. Changing an assignment refreshes the counts and clears consent.
+// 每次重新读取表单，修改正式分组后清除之前勾选的同意状态。
 function selected() {
   return ALD.assignment(ALD_GROUPS, $("list").value, $("order").value, Number($("visit").value));
+}
+
+// 试跑按钮单独显示实际目标，避免把试跑场次误认为表单中的正式场次。
+function updatePreview() {
+  const button = $("preview");
+  try {
+    const c = ALD.previewAssignment(ALD_GROUPS, selected());
+    const raw = all_stimuli_lists[c.experimental_set + "_" + c.session];
+    const plan = ALD.plan(raw, c, 0, true);
+    ALD.getTiming(true);
+    button.textContent = `研究員試跑 · ${c.experimental_set} · ${c.session} · ${plan.practice.length + plan.main.length} 題`;
+    button.disabled = false;
+    $("previewError").textContent = "";
+  } catch (e) {
+    button.textContent = "研究員試跑";
+    button.disabled = true;
+    $("previewError").textContent = "試跑設定有誤：" + e.message;
+  }
 }
 
 function showSummary() {
@@ -656,18 +737,19 @@ function showSummary() {
   $("summary").innerHTML = `<strong>${c.experimental_set} · ${c.session}</strong>
     <span>${c.set1} 真詞 × ${c.n_trials / 2}</span><span>${c.set2} 非詞 × ${c.n_trials / 2}</span>
     <span>練習 6 題</span><span>正式 ${c.n_trials} 題</span><span>休息 3 次</span>`;
+  updatePreview();
   $("consent").checked = false;
   $("error").textContent = "";
 }
 
-// Parse the embedded JSON once, fill the menus and read URL parameters. A hash takes priority.
-// Example: #idnum=TEST&list=L01&order=123&visit=1. The link selects materials, not preview mode.
+// 读取内嵌材料和网址参数。优先读 # 后面的参数，例如 #idnum=TEST&list=L01&order=123&visit=1。
 function init() {
   const materials = JSON.parse($("materials").textContent);
   ALD_GROUPS = materials.groups;
   all_stimuli_lists = materials.sessions;
   for (const name of Object.keys(ALD_GROUPS)) $("list").add(new Option(name.replace(/^E/, "L"), name));
   for (const order of ALD.orders) $("order").add(new Option([...order].map(n => "S" + n).join(" → "), order));
+  updateToneLabel();
   $("local").hidden = !localFiles;
   $("idnum").value = query.get("idnum") || "";
   const list = (query.get("list") || query.get("set1Is")?.replace(/^W/, "E") || "E01").replace(/^L/, "E");
@@ -691,8 +773,7 @@ function init() {
 
 function showError(e) { $("error").textContent = e.message || String(e); }
 
-// Store one response at a time. The experiment does not require a data server.
-// [DATA] IndexedDB is tied to this browser profile and site. The key is (run_id, seq).
+// 数据保存在当前浏览器和站点的 IndexedDB，每个 run_id 和 seq 组合只对应一行。
 function openDB() {
   return new Promise((resolve, reject) => {
     const req = indexedDB.open("ALD-Air-20261216", 2);
@@ -709,7 +790,7 @@ function openDB() {
     req.onerror = () => reject(req.error);
   });
 }
-// Write one completed decision per transaction. Instructions, breaks and partial keypresses have no row.
+// 每次作答单独写入，说明页和休息页不写入结果。
 function save(row) {
   return new Promise((resolve, reject) => {
     const tx = db.transaction("responses", "readwrite");
@@ -718,7 +799,7 @@ function save(row) {
     tx.objectStore("responses").add(row);
   });
 }
-// Look up a visit for export or all visits for the assignment check. Preview and study use separate modes.
+// 导出时查询同场记录。开始时还要检查此前到访的分组和顺序。
 async function previous(c, idnum, mode, allVisits = false) {
   db ||= await openDB();
   return new Promise((resolve, reject) => {
@@ -731,8 +812,8 @@ async function previous(c, idnum, mode, allVisits = false) {
   });
 }
 function download(rows, partial = false) {
-  // Legacy rows lack resume columns. Normalize copies so the first row defines the full CSV header.
-  rows = rows.map(row => ({...row, resume_count: row.resume_count ?? 0,
+  // 补全早期记录没有的续做列。内部用于校验时间的字段不写入 CSV。
+  rows = rows.map(({_timing, ...row}) => ({...row, resume_count: row.resume_count ?? 0,
     resume_timestamp: row.resume_timestamp ?? ""}));
   const first = rows[0];
   const file = ["ALD", first.mode, first.idnum, first.experimental_set, first.session, first.run_id];
@@ -744,23 +825,25 @@ function download(rows, partial = false) {
   setTimeout(() => URL.revokeObjectURL(a.href), 60000);
 }
 
-// Leave the ID blank to recover a preview. A partial export preserves all responses saved so far.
+// 编号留空可恢复试跑记录。未完成的任务也可以导出。
 $("recover").onclick = async () => {
   try {
     if ($("idnum").value && !$("idnum").reportValidity()) return;
     const id = $("idnum").value || "PREVIEW";
-    const rows = await previous(selected(), id, id === "PREVIEW" ? "preview" : "study");
+    const form = selected();
+    const target = id === "PREVIEW" ? ALD.previewAssignment(ALD_GROUPS, form) : form;
+    const rows = await previous(target, id, id === "PREVIEW" ? "preview" : "study");
     if (!rows.length) throw Error("本機找不到這個編號、組別和材料的紀錄。");
     const ids = [...new Set(rows.map(x => x.run_id))];
     const choices = ids.map((id, i) => (i + 1) + ". " + id + "   " + rows.filter(x => x.run_id === id).length + " 題");
     const idx = ids.length === 1 ? 0 : Number(prompt("請輸入要匯出的紀錄序號\n" + choices.join("\n"), ids.length)) - 1;
     if (!ids[idx]) return;
     const matching = rows.filter(x => x.run_id === ids[idx]);
-    download(matching, matching.length !== matching[0].n_trials + 6);
+    download(matching, matching.length !== matching[0].n_trials + matching[0].practice_trials);
   } catch (e) { showError(e); }
 };
 
-// [AUDIO] Start or resume the jsPsych Web Audio context after a user gesture.
+// 用户点击后启动或恢复 Web Audio，避免浏览器阻止播放。
 async function soundSystem() {
   if (!jsPsych) {
     jsPsych = initJsPsych({display_element: "task", override_safe_mode: true, use_webaudio: true});
@@ -771,8 +854,15 @@ async function soundSystem() {
   if (ctx.state !== "running") throw Error("請確認音訊輸出已啟用。");
 }
 
-// Use the selected WAV if available. Otherwise generate a 440 Hz sine tone with short fades.
-function tone() {
+// 优先使用研究员选择的 WAV，否则生成带淡入淡出的 440 Hz 提示音。
+function updateToneLabel() {
+  const name = customTone ? customTone.name : "合成提示音";
+  const study = CONFIG.studyTime.feedback, preview = CONFIG.previewTime.feedback;
+  const label = study === preview ? `${study} ms` : `正式 ${study} ms，試跑 ${preview} ms`;
+  $("toneName").textContent = `${name} · ${label}`;
+}
+
+function tone(T) {
   if (customTone) return customTone.buffer;
   const b = ctx.createBuffer(1, Math.round(ctx.sampleRate * T.feedback / 1000), ctx.sampleRate);
   const y = b.getChannelData(0);
@@ -783,7 +873,7 @@ function tone() {
   return b;
 }
 
-// Web Audio start time and duration are in seconds. A short WAV ends naturally without looping.
+// Web Audio 使用秒。短录音播完后不会循环。
 function play(buffer, at = ctx.currentTime, seconds = buffer.duration) {
   const node = ctx.createBufferSource();
   node.buffer = buffer;
@@ -799,23 +889,23 @@ $("toneFile").onchange = async () => {
     await soundSystem();
     const buffer = await ctx.decodeAudioData(await file.arrayBuffer());
     customTone = {name: file.name, buffer};
-    $("toneName").textContent = file.name + " · 250 ms";
+    updateToneLabel();
     $("error").textContent = "";
   } catch (e) { showError(Error("無法讀取提示音。請選擇有效的 WAV 檔。")); }
 };
 $("hear").onclick = async () => {
-  try { await soundSystem(); play(tone(), ctx.currentTime, T.feedback / 1000); }
+  try { const T = ALD.getTiming(false); await soundSystem(); play(tone(T), ctx.currentTime, T.feedback / 1000); }
   catch (e) { showError(e); }
 };
 
-// Direct file access asks for a folder. The local launcher and hosted page fetch files by URL.
+// 直接打开 HTML 需要选择录音目录，通过本地服务器或网站打开则按地址加载。
 async function rootPicker() {
   if (!localFiles) return null;
   if (!window.showDirectoryPicker) throw Error("請改用 Start ALD.command 開啟實驗。");
   const root = await window.showDirectoryPicker({mode: "read", id: "aldair"});
   return root;
 }
-// Local source uses separate WAVs. The hosted build reads session archives from the main branch.
+// 本地源文件读取独立 WAV。发布版从主分支下载当前场次的录音包。
 async function readBytes(root, path, packed = false) {
   if (root) {
     const segments = path.split("/");
@@ -843,8 +933,7 @@ async function digest(bytes) {
   return Array.from(hash, b => b.toString(16).padStart(2, "0")).join("");
 }
 
-// The portable distribution stores intact WAVs in uncompressed, indexed ZIPs.
-// Each clip is sliced out of its archive in memory before the first trial.
+// 根据索引读取 ZIP 里的 WAV 字节，按需缓存每个录音包并核验哈希。
 async function clipReader(root, items, config) {
   if (!items[0].current_stimuli.startsWith("Audio_file/")) {
     return path => readBytes(root, path);
@@ -863,7 +952,7 @@ async function clipReader(root, items, config) {
     return (await archives.get(name)).slice(offset, offset + length);
   };
 }
-// Decode only the remaining planned recordings before practice. Stop on a missing or mismatched clip.
+// 仅解码这次还要播放的录音。遇到缺失、损坏或校验失败时停止。
 async function preload(root, items, config) {
   const decoded = new Map();
   const bar = $("loading").querySelector("progress");
@@ -894,8 +983,7 @@ async function preload(root, items, config) {
   return decoded;
 }
 
-// Estimate the performance-clock time associated with the scheduled audio frame.
-// Keep the clock source and timing fields in the record for equipment checks.
+// 把音频时钟换算成页面时钟，以便用同一时间基准计算按键反应时。
 function schedule(buffer, desiredOnset) {
   const stamp = ctx.getOutputTimestamp?.();
   const now = performance.now();
@@ -904,7 +992,7 @@ function schedule(buffer, desiredOnset) {
     ? stamp.performanceTime + 1000 * (audioNow - stamp.contextTime) - now : NaN;
   const valid = Number.isFinite(lag) && lag >= 0 && lag <= 250;
   const lead = valid ? lag : 0;
-  // Allow at least 20 ms to schedule playback. Very short blank targets can be exceeded by output latency.
+  // 预留至少 20 毫秒安排播放，过短的空屏目标可能因设备延迟而延长。
   const wait = Math.max(20, desiredOnset - now - lead);
   const when = audioNow + wait / 1000;
   const node = play(buffer, when);
@@ -912,7 +1000,7 @@ function schedule(buffer, desiredOnset) {
     clock: valid ? "output_timestamp" : "scheduled_context"};
 }
 
-// frame() follows display refresh. until() waits for an absolute performance-clock time in milliseconds.
+// frame() 等待下一次屏幕刷新。until() 等到指定的页面时间点。
 const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
 const until = time => new Promise(resolve => {
   function check() {
@@ -923,7 +1011,7 @@ const until = time => new Promise(resolve => {
   check();
 });
 
-// Shared layout for focus warnings, errors and manual CSV downloads outside the instruction sequence.
+// 失焦、出错和手动下载时使用的通用提示页。
 function panel(el, heading, content, label, action, extra = "") {
   $("task").classList.remove("playing");
   el.innerHTML = `<section class="panel"><h2>${heading}</h2>${content}
@@ -931,17 +1019,24 @@ function panel(el, heading, content, label, action, extra = "") {
   $("next").onclick = action;
 }
 
-// Enable the start button only after the test cue has finished playing.
-function setupHeadphoneCheck(buffer) {
+// 提示音播完才启用按钮。重新试听时取消上一次的自动翻页计时。
+function setupHeadphoneCheck(buffer, T) {
+  let timer;
   const test = $("testTone");
   const next = $("next");
   test.onclick = async () => {
+    clearTimeout(timer);
     next.disabled = test.disabled = true;
     $("toneError").textContent = "";
     try {
       await soundSystem();
       const node = play(buffer, ctx.currentTime, T.feedback / 1000);
-      node.onended = () => { test.disabled = next.disabled = false; };
+      node.onended = () => {
+        test.disabled = next.disabled = false;
+        if (T.instruction_3 !== null) {
+          timer = setTimeout(() => { if (next.isConnected) next.click(); }, T.instruction_3);
+        }
+      };
     } catch (e) {
       test.disabled = false;
       $("toneError").textContent = e.message;
@@ -949,7 +1044,7 @@ function setupHeadphoneCheck(buffer) {
   };
 }
 
-// Offer a second download on completion or a partial CSV on error. Leave fullscreen here.
+// 退出全屏。正常结束时可再次下载，中断时可导出已保存的部分。
 function finishScreen(run, error) {
   live = false;
   const rows = run.saved;
@@ -957,7 +1052,7 @@ function finishScreen(run, error) {
   const message = error ? "請匯出已記錄的反應並通知研究員。" : "請研究員確認 CSV 已成功下載。";
   const label = rows.length ? (error ? "下載 CSV" : "再次下載 CSV") : "返回設定";
   panel($("task"), heading, `<p>${message}</p><p id="reason"></p>
-    <p><small>已記錄 ${rows.length} 題（包括練習）</small></p>`, label, () => {
+    <p><small>已記錄 ${rows.length} 題${run.info.practice_trials ? "（包括練習）" : ""}</small></p>`, label, () => {
     if (rows.length) download(rows, Boolean(error));
     else location.reload();
   });
@@ -965,7 +1060,7 @@ function finishScreen(run, error) {
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
 }
 
-// [RESPONSE] Pause if focus or audio is unavailable. Flag interruptions during the trial for later review.
+// 失焦或音频不可用时暂停。在试次中途发生的中断会记入结果。
 async function startDecision(el, run, step, block) {
   if (document.hidden || !document.hasFocus() || ctx.state !== "running") {
     await new Promise(resolve => panel(el, "實驗已暫停", "<p>請返回實驗視窗，戴好耳機。</p>",
@@ -985,13 +1080,29 @@ async function startDecision(el, run, step, block) {
   ctx.addEventListener("statechange", mark, options);
   trial.response = new Promise(resolve => {
     let answered = false;
+    let deadline = Infinity;
+    // 可选的答题时限从预计录音起点开始。按键后取消倒计时，超时不虚构按键或反应时。
+    trial.armDeadline = time => {
+      deadline = time;
+      const timeout = () => {
+        if (answered) return;
+        if (performance.now() < deadline) return scheduleTimeout();
+        answered = true;
+        resolve({key: "timeout", stamp: null});
+      };
+      let timer;
+      const scheduleTimeout = () => { timer = setTimeout(timeout, Math.ceil(deadline - performance.now())); };
+      listeners.signal.addEventListener("abort", () => clearTimeout(timer), {once: true});
+      scheduleTimeout();
+    };
     window.addEventListener("keydown", e => {
       if (answered || e.repeat || e.altKey || e.metaKey || e.ctrlKey || document.hidden) return;
-      // Use physical key positions. Count premature A/L presses but continue waiting for a valid response.
+      // 按物理键位识别 A 和 L。提前按键只计数，继续等待有效回答。
       const key = e.code === "KeyA" ? "a" : e.code === "KeyL" ? "l" : "";
       if (!key) return;
       e.preventDefault();
       const stamp = e.timeStamp;
+      if (stamp >= deadline) return;
       const target = trial.target;
       if (!target || stamp < target.onset || ctx.currentTime < target.when || ctx.state !== "running") {
         trial.early++;
@@ -1004,28 +1115,29 @@ async function startDecision(el, run, step, block) {
   return trial;
 }
 
-// Epoch time is stored separately from RT. fixation_ms and isi_ms are observed or estimated, feedback_ms and iti_ms are targets.
+// 星号时长来自屏幕帧，空屏间隔按预计声音起点计算，反馈和题间隔记录设定值。
 function responseRow(run, trial) {
+  const T = run.timing;
   const {item, buffer, target, result, stamp, early, interrupted, blank} = trial;
   return {
     ...run.info, seq: run.saved.length + 1, trial_types: trial.kind, blocknum: trial.block,
     trialnum: trial.number, ...item, ...result, audio_duration_ms: round(buffer.duration * 1000),
-    response_before_offset: Number(result.rt < buffer.duration * 1000),
+    response_before_offset: stamp === null ? null : Number(result.rt < buffer.duration * 1000),
     fixation_ms: round(trial.fixation), isi_ms: round(target.onset - blank),
-    audio_onset_ms: round(target.onset), response_ms: round(stamp), rt_clock: target.clock,
+    audio_onset_ms: round(target.onset), response_ms: stamp === null ? null : round(stamp), rt_clock: target.clock,
     estimated_lag_ms: target.lag, premature_keys: early, interrupted,
     feedback: result.correct ? "blank" : "sound", feedback_ms: T.feedback, iti_ms: T.iti,
-    response_utc: new Date(performance.timeOrigin + stamp).toISOString()
+    response_utc: stamp === null ? null : new Date(performance.timeOrigin + stamp).toISOString()
   };
 }
 
-// Use the saved status to offer resume, restart or cancel. Restart creates a new run without erasing the old one.
+// 根据上次保存状态决定是否提供续做。重新开始会创建独立记录。
 async function chooseAttempt(checkpoint, idnum, c) {
   if (!checkpoint) return "new";
   if (checkpoint.status !== "partial") {
     const message = checkpoint.status === "complete"
       ? "這個編號已完成本次材料。可返回設定匯出先前紀錄。"
-      : "先前紀錄的分組、順序或題目與目前設定不符，無法安全續做。請先核對設定或匯出紀錄。";
+      : "先前紀錄的分組、順序、時間或題目與目前設定不符，無法安全續做。請先核對設定或匯出紀錄。";
     return confirm(message + " 是否另開一次實驗，從頭開始？") ? "restart" : "cancel";
   }
   const dialog = $("resumeDialog");
@@ -1042,8 +1154,7 @@ async function chooseAttempt(checkpoint, idnum, c) {
   });
 }
 
-// Hold the same-session lock during preload and testing, including the resume prompt.
-// [START] Preview skips the study lock. Study uses one lock per participant, list and material session.
+// 支持 Web Locks 的浏览器会防止同一参与者的同一场正式实验在两个标签页同时运行。
 async function begin(demo) {
   if (demo || !navigator.locks) return startRun(demo);
   const c = selected();
@@ -1056,9 +1167,8 @@ async function begin(demo) {
   } catch (e) { showError(e); }
 }
 
-// Resolve the selected visit, check for prior responses, prepare recordings and run the timeline.
+// 读取材料、检查旧记录、加载音频，最后启动本次时间线。
 async function startRun(demo) {
-  const c = selected();
   const idnum = demo ? "PREVIEW" : $("idnum").value;
   const mode = demo ? "preview" : "study";
   $("error").textContent = "";
@@ -1066,6 +1176,9 @@ async function startRun(demo) {
   settings.hidden = true;
   $("loading").hidden = false;
   try {
+    const form = selected();
+    const c = demo ? ALD.previewAssignment(ALD_GROUPS, form) : form;
+    const timing = ALD.getTiming(demo);
     const picker = rootPicker();
     const [root] = await Promise.all([picker, soundSystem()]);
     const old = await previous(c, idnum, mode, true);
@@ -1074,35 +1187,35 @@ async function startRun(demo) {
       settings.hidden = false;
       return;
     }
-    // Use the material session (e.g. S1), which may differ from the visit number.
+    // 按材料场次取表。第二次到访不一定使用 S2。
     const raw = all_stimuli_lists[c.experimental_set + "_" + c.session];
     const checkpoint = demo ? null : ALD.checkpoint(raw, c, idnum, old);
     const choice = await chooseAttempt(checkpoint, idnum, c);
-    // Escape or a platform dismiss can close a native dialog without a return value.
+    // 按 Esc 关闭弹窗时可能没有返回值。只有明确选择继续或重新开始才进入任务。
     if (!["resume", "restart", "new"].includes(choice)) {
       settings.hidden = false;
       return;
     }
     const saved = choice === "resume" ? checkpoint.rows : [];
     const last = saved.at(-1);
-    const feedback = customTone ? "WAV " + customTone.name : "sine_440Hz_250ms";
+    const feedback = customTone ? "WAV " + customTone.name : `sine_440Hz_${timing.feedback}ms`;
     if (last && last.feedback_source !== feedback) {
       throw Error(`請使用與上次相同的提示音（${last.feedback_source}）後再繼續。使用預設提示音請重新載入網頁。`);
     }
     const seed = last?.seed ?? crypto.getRandomValues(new Uint32Array(1))[0];
     const plan = last ? checkpoint.plan : ALD.plan(raw, c, seed, demo);
-    // Subset selection belongs in plan() before this point. Changing only the timeline would leave counts and preload inconsistent.
+    // 先确定题单再加载，以保证试跑、续做、显示题数和导出结果一致。
     const remaining = plan.practice.concat(plan.main).slice(saved.length);
     const decoded = await preload(root, remaining, c);
     const run_id = last?.run_id ?? (new Date().toISOString().replace(/[-:.]/g, "") + "-" + seed);
-    // Metadata shared by every response. A resume retains the original run ID and seed.
+    // 每一行都带有本次任务信息。续做沿用原始 run_id 和随机种子。
     const info = {
       idnum, run_id, mode, release: raw.release, list: c.experimental_set.replace(/^E/, "L"), ...c, n_trials: plan.main.length,
       practice_trials: plan.practice.length, seed, feedback_source: feedback,
       resume_count: last ? (last.resume_count ?? 0) + 1 : 0, resume_timestamp: "",
       sample_rate: ctx.sampleRate, jspsych_version: jsPsych.version()
     };
-    const run = {info, demo, plan, decoded, feedback: tone(), saved};
+    const run = {info, demo, plan, decoded, timing, feedback: tone(timing), saved};
     const timeline = timelineFor(run);
     live = true;
     $("setup").hidden = true;
@@ -1117,7 +1230,7 @@ async function startRun(demo) {
     $("loading").hidden = true;
   }
 }
-// Two entry points: 載入本次材料 starts study mode. 研究員試跑 uses the staff preview and a fresh seed.
+// 提交表单启动正式实验，点击研究员试跑则创建独立的预览记录。
 settings.onsubmit = e => { e.preventDefault(); begin(false); };
 $("preview").onclick = () => begin(true);
 window.addEventListener("beforeunload", e => {
@@ -1126,10 +1239,7 @@ window.addEventListener("beforeunload", e => {
 window.addEventListener("DOMContentLoaded", init);
 </script>
 
-<!-- [MATERIALS] Read-only reference for manual tests. Search for the session ID, then read keys
-     in order to identify each column in rows. The first six rows belong to practice.
-     Keep this JSON free of comments. prepare.py regenerates the entire data block. -->
-<!-- Generated by prepare.py. Each session starts with the six reserved practice items. -->
+<!-- 内嵌材料。按 E01_S1 等名称查找。keys 是列名，rows 前六行是练习。由 prepare.py 生成，勿在 JSON 内加注释。 -->
 <script type="application/json" id="materials">
 {"groups":{"E01":{"word_set":"W01","nonword_set":"N02","counts":{"S1":910,"S2":910,"S3":908}},"E02":{"word_set":"W02","nonword_set":"N01","counts":{"S1":910,"S2":910,"S3":908}},"E03":{"word_set":"W03","nonword_set":"N09","counts":{"S1":910,"S2":908,"S3":908}},"E04":{"word_set":"W04","nonword_set":"N10","counts":{"S1":910,"S2":910,"S3":908}},"E05":{"word_set":"W05","nonword_set":"N12","counts":{"S1":910,"S2":908,"S3":908}},"E06":{"word_set":"W06","nonword_set":"N05","counts":{"S1":910,"S2":908,"S3":908}},"E07":{"word_set":"W07","nonword_set":"N04","counts":{"S1":910,"S2":910,"S3":908}},"E08":{"word_set":"W08","nonword_set":"N03","counts":{"S1":910,"S2":908,"S3":908}},"E09":{"word_set":"W09","nonword_set":"N11","counts":{"S1":910,"S2":908,"S3":908}},"E10":{"word_set":"W10","nonword_set":"N07","counts":{"S1":910,"S2":910,"S3":908}},"E11":{"word_set":"W11","nonword_set":"N08","counts":{"S1":910,"S2":908,"S3":908}},"E12":{"word_set":"W12","nonword_set":"N06","counts":{"S1":910,"S2":908,"S3":908}}},"sessions":{
 "E01_S1":{"release":"clp_joint_20261216_balanced","list":"E01","session":"S1","practice":6,"keys":["experiment_id","source_id","lexicality","form","jyutping","log_variant","source_list","source_session","status","donor_word_set","review","current_stimuli","sha256"],"rows":[

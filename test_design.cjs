@@ -65,7 +65,10 @@ function checkPractice(main, practice) {
 }
 
 test("frozen assignments, all six visit orders, full and preview schedules", () => {
-  assert.deepEqual(ALD.timing, {fixation: 500, blank: 120, feedback: 250, iti: 1000});
+  const expected = {instruction_1: null, instruction_2: null, instruction_3: null, instruction_4: null,
+    fixation: 500, blank: 120, feedback: 250, iti: 1000, sound_page: null, rest: null, thankyou: null};
+  assert.deepEqual(ALD.getTiming(false), expected);
+  assert.deepEqual(ALD.getTiming(true), expected);
   assert.deepEqual(ALD.orders, orders);
   assert.equal(Object.keys(groups).length, 12);
   assert.equal(Object.keys(datasets).length, 36);
@@ -196,4 +199,57 @@ test("resume isolates attempts, rejects inconsistent prefixes and never reopens 
   assert.equal(check([abandoned, ...rows]).status, "complete");
   const restart = {...first, run_id: "20261219T010000000Z-5"};
   assert.deepEqual(check([restart, ...rows]).rows, [restart]);
+});
+
+test("preview group, session, exact forms and IDs do not alter the study assignment", () => {
+  const form = ALD.assignment(groups, "E05", "312", 1);
+  const opts = {group: "L01", session: "S1", items: ["人證", "00022", "NW00273"],
+    shuffle: false, practice: false, perClass: 4, breaks: 3};
+  const c = ALD.previewAssignment(groups, form, opts);
+  assert.deepEqual(c, ALD.assignment(groups, "E01", "312", 2));
+  assert.deepEqual(form, ALD.assignment(groups, "E05", "312", 1));
+  const raw = datasets.E01_S1;
+  const preview = changes => ALD.plan(raw, c, seed, true, {...opts, ...changes});
+  const result = preview({});
+  assert.deepEqual(result.main.map(x => x.form), ["人證", "一則", "不印"]);
+  assert.deepEqual(result.practice, []);
+  assert.deepEqual(result.breaks, [1, 2]);
+  assert.deepEqual(preview({items: ["一則"]}).breaks, []);
+  assert.deepEqual(preview({items: [], perClass: 1, breaks: 0}).breaks, []);
+  checkBalance(preview({items: [], perClass: 1}).main, 1);
+  checkBalance(preview({practice: true}).practice, 3);
+  assert.deepEqual(ALD.plan(raw, c, seed, false, opts), ALD.plan(raw, c, seed, false));
+  for (const bad of [{items: ["一則", "00022"]}, {items: ["unknown"]}, {items: [22]},
+                     {items: [], perClass: 0}, {items: [], perClass: 990}, {breaks: -1}, {practice: "false"}]) {
+    assert.throws(() => preview(bad));
+  }
+  for (const bad of [{group: "L13"}, {session: "S4"}]) {
+    assert.throws(() => ALD.previewAssignment(groups, form, {...opts, ...bad}));
+  }
+});
+
+test("timing overrides, timeouts and resume settings stay isolated", () => {
+  const custom = vm.compileFunction(design[0][2] + '\nreturn {ALD, CONFIG};')();
+  const {previewTime, studyTime} = custom.CONFIG;
+  previewTime.instruction_2 = 4000;
+  assert.equal(custom.ALD.getTiming(true).instruction_2, 4000);
+  assert.equal(custom.ALD.getTiming(false).instruction_2, null);
+  for (const bad of ["1000", -100, 0, NaN]) {
+    previewTime.sound_page = bad;
+    assert.throws(() => custom.ALD.getTiming(true));
+  }
+  const raw = datasets.E01_S1;
+  const c = ALD.assignment(groups, raw.list, "123", 1);
+  const {rows} = savedRun(raw, c, seed);
+  const check = row => custom.ALD.checkpoint(raw, c, "001", [row]).status;
+  assert.equal(check(rows[0]), "partial");
+  studyTime.sound_page = 1800;
+  assert.equal(check(rows[0]), "incompatible");
+  const row = {...rows[0], ...ALD.score(rows[0], "timeout", null),
+    _timing: custom.ALD.timingKey(custom.ALD.getTiming(false))};
+  assert.equal(row.rt, null);
+  assert.equal(row.correct, 0);
+  assert.equal(check(row), "partial");
+  studyTime.iti = 800;
+  assert.equal(check(row), "incompatible");
 });
