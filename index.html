@@ -1,13 +1,37 @@
 <!doctype html>
+<!-- ALD AIR • EDIT GUIDE
+  Search for the labels in square brackets below. The examples are off by default.
+
+  [SETUP]       Form, list and visit selection, headphone controls and staff preview.
+  [TIMING]      Four durations in milliseconds for practice and main trials.
+  [PREVIEW]     Test a single session or select specific items without deleting any rows.
+  [PAGES]       Instruction text, button labels, optional page timeout and page order.
+  [TRIAL]       Fixation → blank → audio and keypress → feedback → intertrial interval.
+  [BLOCKS]      Practice, main trials, three breaks and the thank-you page.
+  [DATA]        Local response storage, CSV export and recovery.
+  [AUDIO]       Error cue, recordings, preloading and playback timing.
+  [RESPONSE]    A/L key handling, reaction time and the columns saved per response.
+  [START]       New visit, resume or preview, then start the jsPsych timeline.
+  [MATERIALS]   Generated group and session tables at the very end of this file.
+
+  Quick check on a local copy
+    1. Save index.html, run Start ALD.command and reload the page after each edit.
+    2. Choose L01, S1 → S2 → S3 and visit 1. Check that the summary says E01 · S1.
+    3. Click 研究員試跑. The default is 6 practice + 8 main. Use [PREVIEW] for fewer.
+    4. Check the downloaded CSV for mode=preview, trial_types, experiment_id and rt.
+       Use a separate browser profile for testing. Keep the study copy unchanged.
+ -->
 <html lang="zh-HK">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>ALD Air · 粵語聽覺詞彙判斷</title>
   <link rel="icon" href="data:,">
+  <!-- These local libraries run the timeline and clickable pages. Edit this file for task changes. -->
   <script src="vendor/jspsych.js"></script>
   <script src="vendor/plugin-html-button-response.js"></script>
   <style>
+/* Shared appearance. Change the page background and font here, and the key outlines under kbd. */
 :root {
   font-family: -apple-system, BlinkMacSystemFont, "PingFang HK", "Microsoft JhengHei", sans-serif;
   color: white;
@@ -134,10 +158,12 @@ kbd { display: block; width: 66px; margin: auto auto 8px; font: bold 35px/62px s
   </style>
 </head>
 <body>
+  <!-- [SETUP] Edit visible labels here. JavaScript uses the element IDs to read and update the form. -->
   <main id="setup">
     <h1>研究員設定</h1>
     <p class="intro">請按分組表輸入資料。三次到訪請使用相同的組別及材料順序。</p>
     <form id="settings" autocomplete="off">
+      <!-- The order determines which material session is shown on each visit. init() fills the menus. -->
       <div class="fields">
         <label>參加者編號<input id="idnum" maxlength="40" placeholder="例如 001" required pattern="[a-zA-Z0-9][a-zA-Z0-9_\-]{0,39}" title="請用英文字母或數字開頭，可包含連字號或底線"></label>
         <label>實驗組別<select id="list"></select></label>
@@ -145,6 +171,7 @@ kbd { display: block; width: 66px; margin: auto auto 8px; font: bold 35px/62px s
         <label>本次到訪<select id="visit"><option value="1">第 1 次</option><option value="2">第 2 次</option><option value="3">第 3 次</option></select></label>
       </div>
       <div id="summary" aria-live="polite"></div>
+      <!-- Staff can audition or replace the error cue. This is separate from the required participant check. -->
       <div class="audio">
         <div>答錯時播放<span id="toneName">250 ms 合成提示音</span></div>
         <div class="actions"><button type="button" id="hear" class="link">試聽</button>
@@ -153,6 +180,7 @@ kbd { display: block; width: 66px; margin: auto auto 8px; font: bold 35px/62px s
       </div>
       <label class="check"><input id="consent" type="checkbox" required>已核對分組，並已按研究程序取得參加者的知情同意。</label>
       <p id="local" hidden>直接開啟時，請選擇包含 Audio_file 或 words_by_set_1216 的實驗資料夾。如瀏覽器不支援，請使用 Start ALD.command。</p>
+      <!-- Study submits the form and requires consent. Preview and recovery have separate click handlers. -->
       <button class="primary" id="start" type="submit">載入本次材料</button>
       <div class="tools">
         <button class="link" id="preview" type="button">研究員試跑 · 14 題</button>
@@ -163,6 +191,7 @@ kbd { display: block; width: 66px; margin: auto auto 8px; font: bold 35px/62px s
     <p id="error" role="alert"></p>
     <p class="storage">資料只儲存在本機</p>
   </main>
+  <!-- chooseAttempt() fills in the saved progress. The button values select resume, restart or cancel. -->
   <dialog id="resumeDialog" aria-labelledby="resumeTitle" aria-describedby="resumeProgress">
     <form method="dialog">
       <h2 id="resumeTitle">偵測到尚未完成的實驗</h2>
@@ -176,6 +205,7 @@ kbd { display: block; width: 66px; margin: auto auto 8px; font: bold 35px/62px s
       </div>
     </form>
   </dialog>
+  <!-- After successful preload, jsPsych replaces the contents of this element for each page. -->
   <div id="task" hidden></div>
   <noscript>請啟用 JavaScript。</noscript>
 
@@ -186,10 +216,21 @@ kbd { display: block; width: 66px; margin: auto auto 8px; font: bold 35px/62px s
 // Pure design and scoring functions, also used in the offline tests.
 const ALD = (() => {
   const release = "clp_joint_20261216_balanced";
+  // [TIMING] Change the four values here, in milliseconds (1000 ms = 1 second).
+  // fixation  500   White *** before each recording. Try 800 for a longer fixation.
+  // blank     120   Target gap from removing *** to audio onset. See schedule() for the minimum lead.
+  // feedback  250   Silence if correct, error tone if wrong. Also sets the headphone check duration cap.
+  // iti      1000   Extra blank time after feedback. Try 600 for a faster next trial.
+  // The default post-response wait is 250 + 1000 = 1250 ms, subject to saving and screen refresh.
+  // These settings affect BOTH modes. Try changes on a local copy with 研究員試跑 only.
+  // If changing feedback, also review the 250 ms labels and sine_440Hz_250ms in startRun().
+  // For self-paced instructions see [PAGES]. The response window has no timeout.
   const timing = {fixation: 500, blank: 120, feedback: 250, iti: 1000};
   const orders = ["123", "132", "213", "231", "312", "321"];
+  // This maps correct answers. A key change also needs score(), startDecision() and the displayed instructions.
   const keyFor = {word: "l", nonword: "a"};
 
+  // Example: L01 maps to E01. With order 312, visit 2 selects the second digit (1), hence E01_S1.
   function assignment(groups, list, order, visit) {
     if (!Object.hasOwn(groups, list) || !orders.includes(order) || ![1, 2, 3].includes(visit)) {
       throw Error("請核對組別、到訪次數及材料順序。");
@@ -201,6 +242,7 @@ const ALD = (() => {
   }
 
   // Mulberry32 and Fisher–Yates. A recorded seed reproduces both shuffles.
+  // Validate all rows BEFORE selecting a preview. Deleting rows breaks the count and resume checks.
   function plan(raw, config, seed, demo) {
     if (raw.release !== release || raw.list !== config.experimental_set ||
         raw.session !== config.session || raw.practice !== 6 || raw.rows.length !== raw.practice + config.n_trials) {
@@ -219,6 +261,7 @@ const ALD = (() => {
       t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
       return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
     }
+    // previewCount is per lexical class. Take the first N of each class in preview, then shuffle together.
     function mixed(pool, previewCount) {
       const words = pool.filter(x => x.lexicality === "word");
       const nonwords = pool.filter(x => x.lexicality === "nonword");
@@ -230,13 +273,39 @@ const ALD = (() => {
       }
       return mix;
     }
+    // [PREVIEW] The first six rows are reserved practice items (3 words + 3 nonwords).
+    // Keep them intact. The remaining rows are the selected session’s main pool.
+    // For a quick 10-trial check, change only the final 4 in the main line below to 2.
+    // This gives 6 practice + 2 words + 2 nonwords. Study ignores previewCount.
+    // Use at least 2 per class to keep three distinct breaks before the end.
+    // The setup summary describes the full study. The preview button text “14 題” is static.
+    // For a local edit you can rename that button to “研究員試跑” while testing.
     const practice = mixed(items.slice(0, raw.practice), 3);
     const main = mixed(items.slice(raw.practice), 4);
+    // [PICK ITEMS] Optional alternative to changing 4 above. Test four exact E01_S1 items.
+    // In a local copy, remove the leading // from the lines between BEGIN and END.
+    // Save, reload and click 研究員試跑 for L01, order 123, visit 1. Re-comment to restore.
+    // To use another session, change both the guard and IDs. Search for "E01_S1":{ in
+    // [MATERIALS] to see raw.keys and rows. Use experiment_id strings, including leading zeros.
+    // The examples are 一則, 人證, 不印 and 應教. The subset comes from the full main pool.
+    // Keep equal numbers of words and nonwords. The six practice items stay separate.
+    // BEGIN PICK ITEMS
+    // if (demo && raw.list === "E01" && raw.session === "S1") {
+    //   const keep = new Set(["00022", "00104", "NW00273", "NW07260"]);
+    //   const picked = items.slice(raw.practice).filter(x => keep.has(x.experiment_id));
+    //   if (picked.length !== keep.size || picked.length < 4) throw Error("Check the IDs and session.");
+    //   main.splice(0, main.length, ...mixed(picked, picked.length / 2));
+    // }
+    // END PICK ITEMS
+    //
+    // Breaks use positions in the final main list. Four main trials give breaks after 1, 2 and 3.
+    // If changing their number, also update showSummary() and instruction_4.
     const breaks = [1, 2, 3].map(k => Math.round(k * main.length / 4));
     return {practice, main, breaks};
   }
 
   // Run IDs start with UTC time. An older abandoned attempt must never displace a newer run.
+  // Rebuild the saved order with the original seed. Resume only if every completed row still matches.
   function checkpoint(raw, c, idnum, history) {
     const matches = history.filter(r => r.mode === "study" && r.idnum === idnum &&
       r.experimental_set === c.experimental_set && r.session === c.session);
@@ -272,12 +341,14 @@ const ALD = (() => {
     return {status: "partial", rows, plan: original};
   }
 
+  // Convert the saved row count to practice and main offsets. Block 0 is practice, blocks 1–4 are main.
   function progress(plan, count) {
     const practice = Math.min(count, plan.practice.length);
     const main = count - practice;
     return {practice, main, block: 1 + plan.breaks.filter(n => n <= main).length};
   }
 
+  // RT is in milliseconds. The 200–3000 ms rule only flags responses for analysis. It never ends a trial.
   function score(item, response, rt) {
     const expected = keyFor[item.lexicality];
     if (!["l", "a"].includes(response) || !Number.isFinite(rt) || rt < 0) throw Error("無效反應。");
@@ -285,6 +356,7 @@ const ALD = (() => {
       rt: +rt.toFixed(3), rt_outside_200_3000: Number(rt < 200 || rt > 3000)};
   }
 
+  // The first row supplies the column order. Quote all values and add a UTF-8 BOM for spreadsheet readers.
   function csv(rows) {
     const fields = Object.keys(rows[0]);
     const quote = x => '"' + String(x ?? "").replaceAll('"', '""') + '"';
@@ -302,6 +374,7 @@ const ALD = (() => {
 /* ALD Air. The study operator selects a fixed list and visit order.
    Only the six practice trials and the chosen session enter the timeline. */
 const $ = id => document.getElementById(id);
+// T refers to [TIMING]. Keep the phase durations, audio cue and exported timing fields in sync.
 const T = ALD.timing;
 const settings = $("settings");
 const localFiles = location.protocol === "file:";
@@ -312,6 +385,12 @@ let ALD_GROUPS, all_stimuli_lists;
 let live = false;
 
 // Participant pages and trial order. Edit the stimulus and choices of each page here.
+// [PAGES] Page definitions describe what to show. timeline.push(...) sets the order.
+// Fresh visit: instruction_1 → instruction_2 → instruction_3 → practice_block →
+// instruction_4 → experiment_block (with rest_if) → thankyou.
+// A resumed visit starts with instruction_3 and only schedules unfinished items.
+// Edit stimulus for displayed HTML and choices for the button text. Keep IDs used by callbacks.
+// Button pages wait for a click by default. See the disabled timeout example in instruction_2.
 function timelineFor(run) {
   var timeline = [];
   var practice_list = run.plan.practice;
@@ -324,6 +403,7 @@ function timelineFor(run) {
   const title = run.demo ? "研究員試跑 · " : "";
   const next = '<button id="next">%choice%</button>';
 
+  // Welcome and task definition. Show once at the start of a new visit.
   var instruction_1 = {
     type: jsPsychHtmlButtonResponse,
     data: {screen: "instruction_1"},
@@ -340,8 +420,13 @@ function timelineFor(run) {
   };
   if (!resuming) timeline.push(instruction_1);
 
+  // A/L instructions. The two kbd elements are visual labels. startDecision() listens for actual keys.
   var instruction_2 = {
     type: jsPsychHtmlButtonResponse,
+    // [PAGE TIMEOUT] Uncomment the next property for a 5-second maximum in preview only.
+    // A click can still advance earlier. Set 8000 for 8 seconds, or 2000 for 2 seconds.
+    // stimulus_duration alone hides the text without advancing the page.
+    // trial_duration: run.demo ? 5000 : null,
     data: {screen: "instruction_2"},
     stimulus: `
       <section class="panel">
@@ -366,6 +451,7 @@ function timelineFor(run) {
   const breakPrompt = run.plan.breaks.includes(done.main)
     ? `現在是第 ${done.block - 1} 次休息，請休息片刻，準備好後再繼續。` : "";
 
+  // Headphone check on every start or resume. Keep this page self-paced so a timeout cannot bypass the check.
   var instruction_3 = {
     type: jsPsychHtmlButtonResponse,
     data: {screen: "instruction_3"},
@@ -392,6 +478,8 @@ function timelineFor(run) {
 
   // The same listener and Web Audio clock span the five phases of a decision.
   // The CSV and the recovery database contain exactly one row per decision.
+  // [TRIAL] Each phase finishes when its async action resolves. The action itself must use
+  // trial_duration for it to have an effect. Adding that property to sound_page alone does nothing.
   class ALDPhase {
     static info = {name: "ald-phase", parameters: {
       action: {type: jsPsychModule.ParameterType.FUNCTION}
@@ -406,6 +494,7 @@ function timelineFor(run) {
     }
   }
 
+  // 1. Arm the key listener and show *** for T.fixation. The measured duration follows screen refreshes.
   var fixation = {
     type: ALDPhase,
     data: {screen: "fixation"},
@@ -424,6 +513,7 @@ function timelineFor(run) {
     }
   };
 
+  // 2. The screen is already blank. Schedule playback now so the first audio frame targets T.blank.
   var blank_page = {
     type: ALDPhase,
     data: {screen: "blank_page"},
@@ -434,6 +524,8 @@ function timelineFor(run) {
     }
   };
 
+  // 3. Wait for the first valid A/L response, even if the recording has finished.
+  // A response stops playback. RT starts at estimated audio onset, not at the start of fixation.
   var sound_page = {
     type: ALDPhase,
     data: {screen: "sound_page"},
@@ -447,6 +539,7 @@ function timelineFor(run) {
     }
   };
 
+  // 4. Start the feedback window and save one response while it runs. Both outcomes use the same duration.
   var feedback_interval = {
     type: ALDPhase,
     data: {screen: "feedback_interval"},
@@ -461,6 +554,7 @@ function timelineFor(run) {
     }
   };
 
+  // 5. Wait until feedback start + feedback + ITI, then confirm the write before starting another item.
   var interval = {
     type: ALDPhase,
     data: {screen: "interval"},
@@ -472,6 +566,8 @@ function timelineFor(run) {
     }
   };
 
+  // [BLOCKS] Breaks are self-paced. The progress text is evaluated each time the break appears.
+  // The block number advances on exit. rest_if checks completed main trials only.
   var rest = {
     type: jsPsychHtmlButtonResponse,
     data: {screen: "rest"},
@@ -492,6 +588,7 @@ function timelineFor(run) {
   };
 
   // ALD.plan already shuffled both lists with the seed recorded in the CSV.
+  // One timeline variable per remaining practice item. Leave randomize_order off for reproducible resume.
   var practice_block = {
     timeline: [fixation, blank_page, sound_page, feedback_interval, interval],
     timeline_variables: practice_list.slice(done.practice).map((item, i) =>
@@ -500,6 +597,7 @@ function timelineFor(run) {
   };
   if (inPractice) timeline.push(practice_block);
 
+  // Transition from practice to main. The displayed count follows the actual main list, including previews.
   var instruction_4 = {
     type: jsPsychHtmlButtonResponse,
     data: {screen: "instruction_4"},
@@ -517,6 +615,7 @@ function timelineFor(run) {
   };
   if (!done.main) timeline.push(instruction_4);
 
+  // Repeat the five phases for each remaining main item. Offset numbering by completed items on resume.
   var experiment_block = {
     timeline: [fixation, blank_page, sound_page, feedback_interval, interval, rest_if],
     timeline_variables: experiment_list.slice(done.main).map((item, i) =>
@@ -525,6 +624,7 @@ function timelineFor(run) {
   };
   timeline.push(experiment_block);
 
+  // Download automatically when this page appears. Clicking 結束 goes to the manual re-download screen.
   var thankyou = {
     type: jsPsychHtmlButtonResponse,
     data: {screen: "thankyou_page"},
@@ -546,6 +646,7 @@ function timelineFor(run) {
   return timeline;
 }
 
+// Read the current form each time. Changing an assignment refreshes the counts and clears consent.
 function selected() {
   return ALD.assignment(ALD_GROUPS, $("list").value, $("order").value, Number($("visit").value));
 }
@@ -559,6 +660,8 @@ function showSummary() {
   $("error").textContent = "";
 }
 
+// Parse the embedded JSON once, fill the menus and read URL parameters. A hash takes priority.
+// Example: #idnum=TEST&list=L01&order=123&visit=1. The link selects materials, not preview mode.
 function init() {
   const materials = JSON.parse($("materials").textContent);
   ALD_GROUPS = materials.groups;
@@ -589,6 +692,7 @@ function init() {
 function showError(e) { $("error").textContent = e.message || String(e); }
 
 // Store one response at a time. The experiment does not require a data server.
+// [DATA] IndexedDB is tied to this browser profile and site. The key is (run_id, seq).
 function openDB() {
   return new Promise((resolve, reject) => {
     const req = indexedDB.open("ALD-Air-20261216", 2);
@@ -605,6 +709,7 @@ function openDB() {
     req.onerror = () => reject(req.error);
   });
 }
+// Write one completed decision per transaction. Instructions, breaks and partial keypresses have no row.
 function save(row) {
   return new Promise((resolve, reject) => {
     const tx = db.transaction("responses", "readwrite");
@@ -613,6 +718,7 @@ function save(row) {
     tx.objectStore("responses").add(row);
   });
 }
+// Look up a visit for export or all visits for the assignment check. Preview and study use separate modes.
 async function previous(c, idnum, mode, allVisits = false) {
   db ||= await openDB();
   return new Promise((resolve, reject) => {
@@ -638,6 +744,7 @@ function download(rows, partial = false) {
   setTimeout(() => URL.revokeObjectURL(a.href), 60000);
 }
 
+// Leave the ID blank to recover a preview. A partial export preserves all responses saved so far.
 $("recover").onclick = async () => {
   try {
     if ($("idnum").value && !$("idnum").reportValidity()) return;
@@ -653,6 +760,7 @@ $("recover").onclick = async () => {
   } catch (e) { showError(e); }
 };
 
+// [AUDIO] Start or resume the jsPsych Web Audio context after a user gesture.
 async function soundSystem() {
   if (!jsPsych) {
     jsPsych = initJsPsych({display_element: "task", override_safe_mode: true, use_webaudio: true});
@@ -663,6 +771,7 @@ async function soundSystem() {
   if (ctx.state !== "running") throw Error("請確認音訊輸出已啟用。");
 }
 
+// Use the selected WAV if available. Otherwise generate a 440 Hz sine tone with short fades.
 function tone() {
   if (customTone) return customTone.buffer;
   const b = ctx.createBuffer(1, Math.round(ctx.sampleRate * T.feedback / 1000), ctx.sampleRate);
@@ -674,6 +783,7 @@ function tone() {
   return b;
 }
 
+// Web Audio start time and duration are in seconds. A short WAV ends naturally without looping.
 function play(buffer, at = ctx.currentTime, seconds = buffer.duration) {
   const node = ctx.createBufferSource();
   node.buffer = buffer;
@@ -698,12 +808,14 @@ $("hear").onclick = async () => {
   catch (e) { showError(e); }
 };
 
+// Direct file access asks for a folder. The local launcher and hosted page fetch files by URL.
 async function rootPicker() {
   if (!localFiles) return null;
   if (!window.showDirectoryPicker) throw Error("請改用 Start ALD.command 開啟實驗。");
   const root = await window.showDirectoryPicker({mode: "read", id: "aldair"});
   return root;
 }
+// Local source uses separate WAVs. The hosted build reads session archives from the main branch.
 async function readBytes(root, path, packed = false) {
   if (root) {
     const segments = path.split("/");
@@ -751,6 +863,7 @@ async function clipReader(root, items, config) {
     return (await archives.get(name)).slice(offset, offset + length);
   };
 }
+// Decode only the remaining planned recordings before practice. Stop on a missing or mismatched clip.
 async function preload(root, items, config) {
   const decoded = new Map();
   const bar = $("loading").querySelector("progress");
@@ -791,6 +904,7 @@ function schedule(buffer, desiredOnset) {
     ? stamp.performanceTime + 1000 * (audioNow - stamp.contextTime) - now : NaN;
   const valid = Number.isFinite(lag) && lag >= 0 && lag <= 250;
   const lead = valid ? lag : 0;
+  // Allow at least 20 ms to schedule playback. Very short blank targets can be exceeded by output latency.
   const wait = Math.max(20, desiredOnset - now - lead);
   const when = audioNow + wait / 1000;
   const node = play(buffer, when);
@@ -798,6 +912,7 @@ function schedule(buffer, desiredOnset) {
     clock: valid ? "output_timestamp" : "scheduled_context"};
 }
 
+// frame() follows display refresh. until() waits for an absolute performance-clock time in milliseconds.
 const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
 const until = time => new Promise(resolve => {
   function check() {
@@ -808,6 +923,7 @@ const until = time => new Promise(resolve => {
   check();
 });
 
+// Shared layout for focus warnings, errors and manual CSV downloads outside the instruction sequence.
 function panel(el, heading, content, label, action, extra = "") {
   $("task").classList.remove("playing");
   el.innerHTML = `<section class="panel"><h2>${heading}</h2>${content}
@@ -815,6 +931,7 @@ function panel(el, heading, content, label, action, extra = "") {
   $("next").onclick = action;
 }
 
+// Enable the start button only after the test cue has finished playing.
 function setupHeadphoneCheck(buffer) {
   const test = $("testTone");
   const next = $("next");
@@ -832,6 +949,7 @@ function setupHeadphoneCheck(buffer) {
   };
 }
 
+// Offer a second download on completion or a partial CSV on error. Leave fullscreen here.
 function finishScreen(run, error) {
   live = false;
   const rows = run.saved;
@@ -847,6 +965,7 @@ function finishScreen(run, error) {
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
 }
 
+// [RESPONSE] Pause if focus or audio is unavailable. Flag interruptions during the trial for later review.
 async function startDecision(el, run, step, block) {
   if (document.hidden || !document.hasFocus() || ctx.state !== "running") {
     await new Promise(resolve => panel(el, "實驗已暫停", "<p>請返回實驗視窗，戴好耳機。</p>",
@@ -868,6 +987,7 @@ async function startDecision(el, run, step, block) {
     let answered = false;
     window.addEventListener("keydown", e => {
       if (answered || e.repeat || e.altKey || e.metaKey || e.ctrlKey || document.hidden) return;
+      // Use physical key positions. Count premature A/L presses but continue waiting for a valid response.
       const key = e.code === "KeyA" ? "a" : e.code === "KeyL" ? "l" : "";
       if (!key) return;
       e.preventDefault();
@@ -884,6 +1004,7 @@ async function startDecision(el, run, step, block) {
   return trial;
 }
 
+// Epoch time is stored separately from RT. fixation_ms and isi_ms are observed or estimated, feedback_ms and iti_ms are targets.
 function responseRow(run, trial) {
   const {item, buffer, target, result, stamp, early, interrupted, blank} = trial;
   return {
@@ -898,6 +1019,7 @@ function responseRow(run, trial) {
   };
 }
 
+// Use the saved status to offer resume, restart or cancel. Restart creates a new run without erasing the old one.
 async function chooseAttempt(checkpoint, idnum, c) {
   if (!checkpoint) return "new";
   if (checkpoint.status !== "partial") {
@@ -921,6 +1043,7 @@ async function chooseAttempt(checkpoint, idnum, c) {
 }
 
 // Hold the same-session lock during preload and testing, including the resume prompt.
+// [START] Preview skips the study lock. Study uses one lock per participant, list and material session.
 async function begin(demo) {
   if (demo || !navigator.locks) return startRun(demo);
   const c = selected();
@@ -933,6 +1056,7 @@ async function begin(demo) {
   } catch (e) { showError(e); }
 }
 
+// Resolve the selected visit, check for prior responses, prepare recordings and run the timeline.
 async function startRun(demo) {
   const c = selected();
   const idnum = demo ? "PREVIEW" : $("idnum").value;
@@ -950,6 +1074,7 @@ async function startRun(demo) {
       settings.hidden = false;
       return;
     }
+    // Use the material session (e.g. S1), which may differ from the visit number.
     const raw = all_stimuli_lists[c.experimental_set + "_" + c.session];
     const checkpoint = demo ? null : ALD.checkpoint(raw, c, idnum, old);
     const choice = await chooseAttempt(checkpoint, idnum, c);
@@ -966,9 +1091,11 @@ async function startRun(demo) {
     }
     const seed = last?.seed ?? crypto.getRandomValues(new Uint32Array(1))[0];
     const plan = last ? checkpoint.plan : ALD.plan(raw, c, seed, demo);
+    // Subset selection belongs in plan() before this point. Changing only the timeline would leave counts and preload inconsistent.
     const remaining = plan.practice.concat(plan.main).slice(saved.length);
     const decoded = await preload(root, remaining, c);
     const run_id = last?.run_id ?? (new Date().toISOString().replace(/[-:.]/g, "") + "-" + seed);
+    // Metadata shared by every response. A resume retains the original run ID and seed.
     const info = {
       idnum, run_id, mode, release: raw.release, list: c.experimental_set.replace(/^E/, "L"), ...c, n_trials: plan.main.length,
       practice_trials: plan.practice.length, seed, feedback_source: feedback,
@@ -990,6 +1117,7 @@ async function startRun(demo) {
     $("loading").hidden = true;
   }
 }
+// Two entry points: 載入本次材料 starts study mode. 研究員試跑 uses the staff preview and a fresh seed.
 settings.onsubmit = e => { e.preventDefault(); begin(false); };
 $("preview").onclick = () => begin(true);
 window.addEventListener("beforeunload", e => {
@@ -998,6 +1126,9 @@ window.addEventListener("beforeunload", e => {
 window.addEventListener("DOMContentLoaded", init);
 </script>
 
+<!-- [MATERIALS] Read-only reference for manual tests. Search for the session ID, then read keys
+     in order to identify each column in rows. The first six rows belong to practice.
+     Keep this JSON free of comments. prepare.py regenerates the entire data block. -->
 <!-- Generated by prepare.py. Each session starts with the six reserved practice items. -->
 <script type="application/json" id="materials">
 {"groups":{"E01":{"word_set":"W01","nonword_set":"N02","counts":{"S1":910,"S2":910,"S3":908}},"E02":{"word_set":"W02","nonword_set":"N01","counts":{"S1":910,"S2":910,"S3":908}},"E03":{"word_set":"W03","nonword_set":"N09","counts":{"S1":910,"S2":908,"S3":908}},"E04":{"word_set":"W04","nonword_set":"N10","counts":{"S1":910,"S2":910,"S3":908}},"E05":{"word_set":"W05","nonword_set":"N12","counts":{"S1":910,"S2":908,"S3":908}},"E06":{"word_set":"W06","nonword_set":"N05","counts":{"S1":910,"S2":908,"S3":908}},"E07":{"word_set":"W07","nonword_set":"N04","counts":{"S1":910,"S2":910,"S3":908}},"E08":{"word_set":"W08","nonword_set":"N03","counts":{"S1":910,"S2":908,"S3":908}},"E09":{"word_set":"W09","nonword_set":"N11","counts":{"S1":910,"S2":908,"S3":908}},"E10":{"word_set":"W10","nonword_set":"N07","counts":{"S1":910,"S2":910,"S3":908}},"E11":{"word_set":"W11","nonword_set":"N08","counts":{"S1":910,"S2":908,"S3":908}},"E12":{"word_set":"W12","nonword_set":"N06","counts":{"S1":910,"S2":908,"S3":908}}},"sessions":{
