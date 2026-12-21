@@ -18,7 +18,6 @@ assert.equal(materials.length, 1, 'Expected one inline <script id="materials">')
 assert.match(materials[0][1], /\btype\s*=\s*["']application\/json["']/i);
 const {groups, sessions: datasets} = JSON.parse(materials[0][2]);
 const orders = ["123", "132", "213", "231", "312", "321"];
-const sessions = ["S1", "S2", "S3"];
 const seed = 20261217;
 
 test("index.html contains the instructions, timeline and styling", () => {
@@ -76,7 +75,8 @@ test("frozen assignments, all six visit orders, full and preview schedules", () 
   const pairings = ["02", "01", "09", "10", "12", "05", "04", "03", "11", "07", "08", "06"];
   for (const [i, partner] of pairings.entries()) {
     const number = String(i + 1).padStart(2, "0");
-    const list = "E" + number;
+    const list = String.fromCharCode(65 + i);
+    const sessions = [1, 2, 3].map(n => list + n);
     const large = ["01", "02", "04", "07", "10"].includes(number);
     const sizes = [910, large ? 910 : 908, 908];
     for (const order of orders) {
@@ -90,7 +90,7 @@ test("frozen assignments, all six visit orders, full and preview schedules", () 
     }
     const main = [], practice = [];
     for (const [index, session] of sessions.entries()) {
-      const raw = datasets[`${list}_${session}`];
+      const raw = datasets[session];
       assert.ok(raw, `Missing material for ${list} ${session}`);
       const config = ALD.assignment(groups, list, "123", index + 1);
       const run = ALD.plan(raw, config, seed, false);
@@ -124,8 +124,8 @@ test("frozen assignments, all six visit orders, full and preview schedules", () 
   for (const key of ["experiment_id", "current_stimuli"]) {
     assert.equal(new Set(all.map(x => x[key])).size, 32722, key);
   }
-  assert.throws(() => ALD.assignment(groups, "E01", "112", 1));
-  assert.throws(() => ALD.assignment(groups, "E01", "123", 4));
+  assert.throws(() => ALD.assignment(groups, "A", "112", 1));
+  assert.throws(() => ALD.assignment(groups, "A", "123", 4));
   assert.throws(() => ALD.assignment(groups, "E13", "123", 1));
 });
 
@@ -165,7 +165,7 @@ function savedRun(raw, config, seed) {
 test("legacy checkpoints reproduce both shuffles and all break boundaries across 36 sessions", () => {
   for (const raw of Object.values(datasets)) {
     const c = ALD.assignment(groups, raw.list, "312", "312".indexOf(raw.session[1]) + 1);
-    const {plan, rows} = savedRun(raw, c, raw.session === "S1" ? 0 : seed);
+    const {plan, rows} = savedRun(raw, c, raw.session.endsWith("1") ? 0 : seed);
     const offsets = [1, 5, 6, 7, 356, rows.length - 1, ...plan.breaks.flatMap(k => [k + 5, k + 6, k + 7])];
     for (const count of offsets) {
       const point = ALD.checkpoint(raw, c, "001", rows.slice(0, count).reverse());
@@ -183,12 +183,12 @@ test("legacy checkpoints reproduce both shuffles and all break boundaries across
 });
 
 test("resume isolates attempts, rejects inconsistent prefixes and never reopens a superseded run", () => {
-  const raw = datasets.E01_S1;
+  const raw = datasets.A1;
   const c = ALD.assignment(groups, raw.list, "123", 1);
   const {rows} = savedRun(raw, c, seed);
   const check = history => ALD.checkpoint(raw, c, "001", history);
   const first = rows[0], second = rows[1];
-  for (const change of [{idnum: "002"}, {mode: "preview"}, {session: "S2"}, {experimental_set: "E02"}]) {
+  for (const change of [{idnum: "002"}, {mode: "preview"}, {session: "A2"}, {experimental_set: "B"}]) {
     assert.equal(check([{...first, ...change}]), null);
   }
   for (const change of [{seq: 4}, {seed: seed + 1}, {visit: 2}, {session_order: "132"},
@@ -202,13 +202,13 @@ test("resume isolates attempts, rejects inconsistent prefixes and never reopens 
 });
 
 test("preview group, session, exact forms and IDs do not alter the study assignment", () => {
-  const form = ALD.assignment(groups, "E05", "312", 1);
-  const opts = {group: "L01", session: "S1", items: ["人證", "00022", "NW00273"],
+  const form = ALD.assignment(groups, "E", "312", 1);
+  const opts = {group: "A", session: "A1", items: ["人證", "00022", "NW00273"],
     shuffle: false, practice: false, perClass: 4, breaks: 3};
   const c = ALD.previewAssignment(groups, form, opts);
-  assert.deepEqual(c, ALD.assignment(groups, "E01", "312", 2));
-  assert.deepEqual(form, ALD.assignment(groups, "E05", "312", 1));
-  const raw = datasets.E01_S1;
+  assert.deepEqual(c, ALD.assignment(groups, "A", "312", 2));
+  assert.deepEqual(form, ALD.assignment(groups, "E", "312", 1));
+  const raw = datasets.A1;
   const preview = changes => ALD.plan(raw, c, seed, true, {...opts, ...changes});
   const result = preview({});
   assert.deepEqual(result.main.map(x => x.form), ["人證", "一則", "不印"]);
@@ -238,7 +238,7 @@ test("timing overrides, timeouts and resume settings stay isolated", () => {
     previewTime.sound_page = bad;
     assert.throws(() => custom.ALD.getTiming(true));
   }
-  const raw = datasets.E01_S1;
+  const raw = datasets.A1;
   const c = ALD.assignment(groups, raw.list, "123", 1);
   const {rows} = savedRun(raw, c, seed);
   const check = row => custom.ALD.checkpoint(raw, c, "001", [row]).status;
@@ -252,4 +252,50 @@ test("timing overrides, timeouts and resume settings stay isolated", () => {
   assert.equal(check(row), "partial");
   studyTime.iti = 800;
   assert.equal(check(row), "incompatible");
+});
+
+test("legacy list codes, material prefixes and restored study records", () => {
+  for (const raw of Object.values(datasets)) {
+    const n = raw.list.charCodeAt(0) - 64;
+    const suffix = String(n).padStart(2, "0");
+    for (const old of ["E" + suffix, "L" + suffix, 100 + n]) {
+      assert.equal(ALD.listCode(old), raw.list);
+    }
+    const form = ALD.assignment(groups, "A", "312", 2);
+    const c = ALD.previewAssignment(groups, form, {group: null, session: raw.session});
+    assert.equal(c.session, raw.session);
+    assert.equal(c.experimental_set, raw.list);
+    assert.throws(() => ALD.previewAssignment(groups, form, {
+      group: raw.list === "A" ? "B" : "A", session: raw.session
+    }));
+    const {rows} = savedRun(raw, c, seed);
+    const migrated = rows.slice(0, 8).map(r => ALD.normalizeRow({
+      ...r, list: "L" + suffix, experimental_set: "E" + suffix, session: "S" + raw.session[1],
+      source_list: "E" + String(r.source_list.charCodeAt(0) - 64).padStart(2, "0"),
+      source_session: "S" + r.source_session[1]
+    }));
+    assert.equal(ALD.checkpoint(raw, c, "001", migrated).status, "partial");
+    assert.equal(migrated[0].source_session, rows[0].source_session);
+  }
+});
+
+test("audioLeadMs applies to preview and study and preserves the legacy 20 ms default", () => {
+  const {ALD: task, CONFIG} = vm.compileFunction(design[0][2] + "\nreturn {ALD, CONFIG};")();
+  const c = task.assignment(groups, "A", "123", 1);
+  const {rows} = savedRun(datasets.A1, c, seed);
+  const current = () => task.timingKey(task.getTiming(false));
+  const check = r => task.checkpoint(datasets.A1, c, "001", [r]).status;
+  assert.equal(CONFIG.audioLeadMs, 20);
+  assert.equal(check(rows[0]), "partial");
+  const original = current();
+  CONFIG.audioLeadMs = 0;
+  assert.notEqual(current(), original);
+  assert.equal(check(rows[0]), "incompatible");
+  assert.equal(check({...rows[0], _timing: current()}), "partial");
+  for (const invalid of [-1, 1.5, "20", null, Infinity]) {
+    CONFIG.audioLeadMs = invalid;
+    for (const demo of [true, false]) assert.throws(() => task.getTiming(demo));
+  }
+  CONFIG.audioLeadMs = 20;
+  assert.equal(current(), original);
 });
