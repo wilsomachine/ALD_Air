@@ -211,7 +211,7 @@ test("preview group, session, exact forms and IDs do not alter the study assignm
   const raw = datasets.A1;
   const preview = changes => ALD.plan(raw, c, seed, true, {...opts, ...changes});
   const result = preview({});
-  assert.deepEqual(result.main.map(x => x.form), ["人證", "一則", "不印"]);
+  assert.deepEqual(result.main.map(x => x.form), ["人證", "一則", "不膠"]);
   assert.deepEqual(result.practice, []);
   assert.deepEqual(result.breaks, [1, 2]);
   assert.deepEqual(preview({items: ["一則"]}).breaks, []);

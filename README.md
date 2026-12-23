@@ -42,7 +42,7 @@ The `materials` JSON block at the end of the file is generated. It holds the gro
 
 ## Design
 
-The frozen 2026-12-16 balanced release contains 12 lists and three sessions per list. A participant responds to 1,363 or 1,364 items of each lexical class. Each session contains 454 or 455 words and the same number of nonwords. The `groups` table in `index.html` fixes the paired sets. No item-level pairing is used.
+The Plan B release contains 12 lists and three sessions per list. A participant responds to 1,363 or 1,364 items of each lexical class. Each session contains 454 or 455 words and the same number of nonwords. The `groups` table in `index.html` fixes the paired sets. No item-level pairing is used.
 
 Every participant starts each visit with **three words and three nonwords**. The practice pool is fixed by list and material session. The 18 practice items for a list come from other lists, excluding overlap in written forms, recorded nonword hashes and tone-stripped readings across all three main sessions and practice sets. Logged alternate word readings are included. See `practice.csv`. Practice and main items are independently shuffled for each run. The seed and realized order are recorded.
 
@@ -77,5 +77,5 @@ A resumed session exports one CSV with the original `run_id` and `seed` and cont
 ## Files and checks
 
 - Run `node test_design.cjs` to check the inline program, group and visit combinations, practice exclusions, shuffles, saved response sequences, break boundaries, scoring and CSV format without playing audio.
-- The GitHub distribution stores unmodified WAV files in indexed ZIP archives under `Audio_file/A1/` through `Audio_file/L3/` on the main branch. Keep the ZIPs intact. A session's `index.json` gives file offsets, sizes and SHA-256 hashes of the archives. The hosted page retrieves only the selected session. For local use, download the repository with the recordings.
+- The GitHub distribution stores unmodified WAV files in indexed ZIP archives under `Audio_file/Plan_B/A1/` through `Audio_file/Plan_B/L3/` on the main branch. Keep the ZIPs intact. A session's `index.json` gives file offsets, sizes and SHA-256 hashes of the archives. The hosted page retrieves only the selected session. For local use, download the repository with the recordings.
 - Search for `RANDOMIZE` in `index.html` to inspect the two seeded shuffles. The main items are shuffled together before break positions are applied.
