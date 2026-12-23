@@ -9,8 +9,9 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 RUNS = ROOT / "Analysis/polly_audio/runs"
 ASSETS = {HERE / name for name in ("index.html", "vendor/jspsych.js", "vendor/plugin-html-button-response.js")}
-AUDIO = {RUNS / batch / "wav" for batch in ("2026-11-07_cleaned_XH", "2026-12-16_CLP_balanced_5566")}
+AUDIO = {RUNS / "nonwords_combined_plan_B"}
 AUDIO.update(ROOT / "words_by_set_1216" / f"W{i:02}" for i in range(1, 13))
+AUDIO_PACKS = {HERE / "Audio_file", HERE / "Audio_file" / "Plan_B"}
 TYPES = {".js": "text/javascript; charset=utf-8", ".html": "text/html; charset=utf-8",
          ".zip": "application/zip", ".json": "application/json",
          ".wav": "audio/wav"}
@@ -29,7 +30,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         path = (ROOT / name.lstrip("/")).resolve()
         if not (path in ASSETS
-                or (path.parent.parent == HERE / "Audio_file" and path.suffix in (".zip", ".json"))
+                or (path.parent.parent in AUDIO_PACKS and path.suffix in (".zip", ".json"))
                 or (path.parent in AUDIO and path.suffix == ".wav")):
             self.send_error(404)
             return
